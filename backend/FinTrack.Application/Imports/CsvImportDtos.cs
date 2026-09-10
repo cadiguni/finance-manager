@@ -20,6 +20,7 @@ public sealed record CsvImportRowPreviewDto(
     bool? IsPaid,
     DateOnly? PaymentDate,
     string? ImportHash,
+    ImportCategorySource CategorySource,
     IReadOnlyList<string> Errors);
 
 public sealed record ImportBatchDto(

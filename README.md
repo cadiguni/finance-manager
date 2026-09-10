@@ -310,7 +310,18 @@ Both formats use the same columns:
 
 Required columns are `description`, `amount` and `date`. `type`, `accountId` and `categoryId` can be provided in the file or resolved from the selected import defaults and keyword rules. Supported date formats include `yyyy-MM-dd`, `dd/MM/yyyy`, `d/M/yyyy`, `dd-MM-yyyy`, `d-M-yyyy`, `dd.MM.yyyy` and `d.M.yyyy`.
 
-`categoryId` can be left empty when a matching active keyword rule exists for the transaction description and type. Higher-priority rules are evaluated first.
+`categoryId` can be left empty. The category is then resolved in this order:
+
+1. an active keyword rule matching the description and type, highest priority first;
+2. a built-in merchant dictionary that recognises common Brazilian expenses (pharmacies, fuel stations,
+   ride hailing, streaming, supermarkets, marketplaces, utilities and so on) and maps them to one of
+   your own categories by name;
+3. the `defaultCategoryId` sent with the import;
+4. a category named `Outros`.
+
+The guess runs before the default on purpose, so choosing a default does not put every row in the same
+category. Each preview row reports which step was used in `categorySource`, and the import screen shows
+it per row along with a count of what could not be identified.
 
 Credit card statement requests send:
 

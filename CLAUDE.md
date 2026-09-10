@@ -108,8 +108,15 @@ The largest and most delicate piece. CSV, Excel and card-statement flows all nor
   magic bytes on the base64 payload the frontend sends). Image-only PDFs yield nothing — that is expected.
 - Card statement lines are matched by a single `CardStatementLineRegex` handling `dd/MM`, `dd/MM/yyyy`,
   `yyyy-MM-dd` and both `1.234,56` and `1234.56` amounts; missing years are inferred from `dueDate`.
-- Rows with no `categoryId` are resolved by active `CategoryKeywordRule`s (highest `Priority` first), then
-  by the request's default category.
+- **Category resolution is a fixed ladder**, and the order is the point: file column → the user's
+  `CategoryKeywordRule`s (highest `Priority` first) → `CategorySuggestions` (a built-in merchant
+  dictionary, expenses only, resolved against the user's own categories *by name*) → the default
+  category chosen for that import → a category named "Outros". The guess deliberately runs **before**
+  the default: with the default first, one choice swallowed the whole file and every row landed in the
+  same category. Each row reports which rung it used in `CategorySource`, and the preview shows it.
+- Add merchants to `CategorySuggestions.Rules`, ordered most specific first ("mercadolivre" before
+  "mercad"). Keywords are matched lower-cased and accent-stripped via `CategorySuggestions.Normalize`,
+  so write them without accents.
 - Row-level errors are user-facing Portuguese strings carried in `CsvImportRowPreviewDto.Errors`. Unlike
   service `Result` errors they are never string-matched by a controller, so they are safe to reword.
 

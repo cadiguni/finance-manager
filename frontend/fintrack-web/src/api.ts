@@ -143,6 +143,9 @@ export type ForecastMonth = {
   projectedRecurringExpenses: number
 }
 
+/** Where the category came from: file column, user rule, merchant guess, chosen default or "Outros". */
+export type ImportCategorySource = 'None' | 'File' | 'Rule' | 'Suggestion' | 'Default' | 'Fallback'
+
 export type CsvImportRowPreview = {
   rowNumber: number
   description: string
@@ -154,6 +157,7 @@ export type CsvImportRowPreview = {
   dueDate: string | null
   isPaid: boolean | null
   paymentDate: string | null
+  categorySource: ImportCategorySource
   errors: string[]
 }
 

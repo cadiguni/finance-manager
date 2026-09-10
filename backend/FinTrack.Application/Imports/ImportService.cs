@@ -220,6 +220,12 @@ public sealed class ImportService : IImportService
             .Where(column => !HasColumn(header, column))
             .ToList();
 
+        // Loaded once: suggestions resolve by name, and per-row lookups would be one query each.
+        var expenseCategoriesByName = (await _categoryRepository.GetAllAsync(userId, cancellationToken))
+            .Where(item => item.Type is CategoryType.Expense or CategoryType.Both)
+            .GroupBy(item => CategorySuggestions.Normalize(item.Name))
+            .ToDictionary(group => group.Key, group => group.First());
+
         var rows = new List<CsvImportRowPreviewDto>();
         var hashesInFile = new HashSet<string>(StringComparer.Ordinal);
         for (var index = 1; index < records.Count; index++)
@@ -314,6 +320,7 @@ public sealed class ImportService : IImportService
             var category = categoryId is null
                 ? null
                 : await _categoryRepository.GetByIdAsync(userId, categoryId.Value, cancellationToken);
+            var categorySource = category is null ? ImportCategorySource.None : ImportCategorySource.File;
 
             if (category is null &&
                 string.IsNullOrWhiteSpace(categoryIdValue) &&
@@ -328,23 +335,51 @@ public sealed class ImportService : IImportService
 
                 category = matchingRule?.Category;
                 categoryId = matchingRule?.CategoryId;
+                if (category is not null)
+                {
+                    categorySource = ImportCategorySource.Rule;
+                }
+            }
+
+            // Guessing from the merchant name comes before the chosen default, otherwise a single
+            // default swallows the whole file and every row lands in the same category.
+            if (category is null && type == TransactionType.Expense)
+            {
+                var suggestedName = CategorySuggestions.Suggest(description);
+                if (suggestedName is not null &&
+                    expenseCategoriesByName.TryGetValue(
+                        CategorySuggestions.Normalize(suggestedName),
+                        out var suggested))
+                {
+                    category = suggested;
+                    categoryId = suggested.Id;
+                    categorySource = ImportCategorySource.Suggestion;
+                }
             }
 
             if (category is null && defaults.CategoryId is not null)
             {
                 categoryId = defaults.CategoryId.Value;
                 category = await _categoryRepository.GetByIdAsync(userId, categoryId.Value, cancellationToken);
+                if (category is not null)
+                {
+                    categorySource = ImportCategorySource.Default;
+                }
             }
 
             if (category is null &&
                 categoryId is null &&
-                type == TransactionType.Expense)
+                type == TransactionType.Expense &&
+                expenseCategoriesByName.TryGetValue("outros", out var others))
             {
-                category = (await _categoryRepository.GetAllAsync(userId, cancellationToken))
-                    .FirstOrDefault(item =>
-                        item.Type is CategoryType.Expense or CategoryType.Both &&
-                        string.Equals(item.Name, "Outros", StringComparison.OrdinalIgnoreCase));
-                categoryId = category?.Id;
+                category = others;
+                categoryId = others.Id;
+                categorySource = ImportCategorySource.Fallback;
+            }
+
+            if (category is null)
+            {
+                categorySource = ImportCategorySource.None;
             }
 
             if (category is null)
@@ -399,6 +434,7 @@ public sealed class ImportService : IImportService
                 isPaid,
                 paymentDate,
                 importHash,
+                categorySource,
                 errors));
         }
 

@@ -292,10 +292,14 @@ public class ImportServiceExcelTests
             CancellationToken.None);
 
         Assert.Equal(2, preview.TotalRows);
-        Assert.Equal(1, preview.ValidRows);
+        Assert.Equal(2, preview.ValidRows);
         Assert.Equal(fixture.Category.Id, preview.Rows[0].CategoryId);
+        Assert.Equal(ImportCategorySource.Rule, preview.Rows[0].CategorySource);
         Assert.Equal(new DateOnly(2026, 6, 1), preview.Rows[0].Date);
-        Assert.Contains(preview.Rows[1].Errors, error => error.Contains("Sem categoria"));
+
+        // Unrecognised purchases are not blocked, they land in "Outros" flagged as a fallback.
+        Assert.Equal(fixture.OthersCategory.Id, preview.Rows[1].CategoryId);
+        Assert.Equal(ImportCategorySource.Fallback, preview.Rows[1].CategorySource);
     }
 
     [Fact]
@@ -502,12 +506,79 @@ public class ImportServiceExcelTests
         Assert.Empty(fixture.ImportBatchRepository.Batches);
     }
 
+    [Fact]
+    public async Task PreviewCsvAsync_WhenMerchantIsKnown_SuggestsCategoryInsteadOfDefault()
+    {
+        var fixture = TestFixture.Create();
+        var content =
+            """
+            data,descricao,valor
+            01/06/2026,Farmácia Pague Menos,120.50
+            02/06/2026,Posto Shell Centro,200.00
+            03/06/2026,Loja qualquer sem padrão,45.00
+            """;
+
+        var preview = await fixture.Service.PreviewCsvAsync(
+            fixture.UserId,
+            new CsvPreviewRequest(
+                "extrato.csv",
+                content,
+                fixture.Account.Id,
+                fixture.OthersCategory.Id,
+                ImportAmountMode.AllExpense),
+            CancellationToken.None);
+
+        Assert.Equal(3, preview.ValidRows);
+
+        Assert.Equal(fixture.HealthCategory.Id, preview.Rows[0].CategoryId);
+        Assert.Equal(ImportCategorySource.Suggestion, preview.Rows[0].CategorySource);
+
+        Assert.Equal(fixture.TransportCategory.Id, preview.Rows[1].CategoryId);
+        Assert.Equal(ImportCategorySource.Suggestion, preview.Rows[1].CategorySource);
+
+        // Nothing recognised, so the chosen default is still the safety net.
+        Assert.Equal(fixture.OthersCategory.Id, preview.Rows[2].CategoryId);
+        Assert.Equal(ImportCategorySource.Default, preview.Rows[2].CategorySource);
+    }
+
+    [Fact]
+    public async Task PreviewCsvAsync_WhenUserRuleMatches_RuleWinsOverSuggestion()
+    {
+        var fixture = TestFixture.Create();
+        fixture.KeywordRuleRepository.Rules.Add(new CategoryKeywordRule
+        {
+            UserId = fixture.UserId,
+            CategoryId = fixture.Category.Id,
+            Category = fixture.Category,
+            Keyword = "posto shell",
+            TransactionType = TransactionType.Expense,
+            Priority = 10,
+            IsActive = true
+        });
+
+        var preview = await fixture.Service.PreviewCsvAsync(
+            fixture.UserId,
+            new CsvPreviewRequest(
+                "extrato.csv",
+                "data,descricao,valor\n02/06/2026,Posto Shell Centro,200.00",
+                fixture.Account.Id,
+                fixture.OthersCategory.Id,
+                ImportAmountMode.AllExpense),
+            CancellationToken.None);
+
+        Assert.Equal(fixture.Category.Id, preview.Rows[0].CategoryId);
+        Assert.Equal(ImportCategorySource.Rule, preview.Rows[0].CategorySource);
+    }
+
     private sealed record TestFixture(
         Guid UserId,
         ImportService Service,
         Account Account,
         Category Category,
         Category IncomeCategory,
+        Category HealthCategory,
+        Category TransportCategory,
+        Category OthersCategory,
         FakeTransactionRepository TransactionRepository,
         FakeImportBatchRepository ImportBatchRepository,
         FakeCategoryKeywordRuleRepository KeywordRuleRepository)
@@ -537,6 +608,28 @@ public class ImportServiceExcelTests
                 Type = CategoryType.Income
             };
 
+            var healthCategory = new Category
+            {
+                Id = Guid.NewGuid(),
+                UserId = userId,
+                Name = "Saude",
+                Type = CategoryType.Expense
+            };
+            var transportCategory = new Category
+            {
+                Id = Guid.NewGuid(),
+                UserId = userId,
+                Name = "Transporte",
+                Type = CategoryType.Expense
+            };
+            var othersCategory = new Category
+            {
+                Id = Guid.NewGuid(),
+                UserId = userId,
+                Name = "Outros",
+                Type = CategoryType.Expense
+            };
+
             var importBatchRepository = new FakeImportBatchRepository();
             var transactionRepository = new FakeTransactionRepository();
             var keywordRuleRepository = new FakeCategoryKeywordRuleRepository();
@@ -544,7 +637,8 @@ public class ImportServiceExcelTests
                 importBatchRepository,
                 transactionRepository,
                 new FakeAccountRepository(new[] { account }),
-                new FakeCategoryRepository(new[] { category, incomeCategory }),
+                new FakeCategoryRepository(
+                    new[] { category, incomeCategory, healthCategory, transportCategory, othersCategory }),
                 keywordRuleRepository);
 
             return new TestFixture(
@@ -553,6 +647,9 @@ public class ImportServiceExcelTests
                 account,
                 category,
                 incomeCategory,
+                healthCategory,
+                transportCategory,
+                othersCategory,
                 transactionRepository,
                 importBatchRepository,
                 keywordRuleRepository);

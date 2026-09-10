@@ -7,6 +7,7 @@ import {
   type CsvImportPreview,
   type ImportAmountMode,
   type ImportBatch,
+  type ImportCategorySource,
   type ImportDefaults,
 } from '../api'
 import { formatDate, money, today } from '../lib/format'
@@ -24,6 +25,16 @@ const dateTimeFormat = new Intl.DateTimeFormat('pt-BR', {
   dateStyle: 'short',
   timeStyle: 'short',
 })
+
+/** Shown per row so it is obvious what was recognised and what just fell into the default. */
+const categorySourceLabels: Record<ImportCategorySource, { text: string; className: string } | null> = {
+  None: null,
+  File: { text: 'do arquivo', className: 'bg-slate-100 text-slate-600' },
+  Rule: { text: 'sua regra', className: 'bg-teal-50 text-teal-700' },
+  Suggestion: { text: 'identificada', className: 'bg-emerald-50 text-emerald-700' },
+  Default: { text: 'categoria padrão', className: 'bg-amber-50 text-amber-700' },
+  Fallback: { text: 'sem identificar', className: 'bg-amber-50 text-amber-700' },
+}
 
 const amountModeLabels: Record<ImportAmountMode, string> = {
   CardStatement: 'Fatura de cartão (valor positivo = gasto)',
@@ -78,6 +89,7 @@ export default function ImportPanel({
   const [error, setError] = useState<string | null>(null)
   const [done, setDone] = useState<string | null>(null)
 
+  const categoryName = new Map(categories.map((category) => [category.id, category.name]))
   const expenseCategories = categories.filter(
     (category) => category.type === 'Expense' || category.type === 'Both',
   )
@@ -86,6 +98,12 @@ export default function ImportPanel({
   const previewExpenseTotal = (preview?.rows ?? [])
     .filter((row) => row.errors.length === 0 && row.type === 'Expense')
     .reduce((total, row) => total + (row.amount ?? 0), 0)
+  const identifiedRows = (preview?.rows ?? []).filter(
+    (row) => row.categorySource === 'Rule' || row.categorySource === 'Suggestion',
+  ).length
+  const unidentifiedRows = (preview?.rows ?? []).filter(
+    (row) => row.categorySource === 'Default' || row.categorySource === 'Fallback',
+  ).length
 
   function reset(nextMode: Mode) {
     setMode(nextMode)
@@ -265,12 +283,12 @@ export default function ImportPanel({
               ))}
             </Select>
             <Select
-              hint="Usada quando nenhuma regra de palavra-chave casar"
+              hint="Último recurso: só entra no que não for identificado pelo nome"
               label="Categoria padrão"
               value={categoryId}
               onChange={setCategoryId}
             >
-              <option value="">Sem categoria padrão</option>
+              <option value="">Deixar em "Outros"</option>
               {(mode === 'card' ? expenseCategories : categories).map((category) => (
                 <option key={category.id} value={category.id}>
                   {category.name}
@@ -346,6 +364,15 @@ export default function ImportPanel({
               Gastos: {money(previewExpenseTotal)}
             </span>
           </div>
+
+          {unidentifiedRows > 0 && (
+            <p className="mb-3 rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-800">
+              {identifiedRows > 0 && `${identifiedRows} categorizada(s) automaticamente. `}
+              {unidentifiedRows} não foi possível identificar
+              {categoryId ? ' e ficou na categoria padrão' : ' e ficou em "Outros"'}. Dá para corrigir
+              depois na aba Lançamentos, ou criar uma regra em Cadastros para as próximas importações.
+            </p>
+          )}
           {preview.rows.length === 0 ? (
             <Empty>Nenhuma linha reconhecida no arquivo.</Empty>
           ) : (
@@ -357,6 +384,7 @@ export default function ImportPanel({
                     <th className="px-4 py-2 font-medium">Descrição</th>
                     <th className="px-4 py-2 font-medium">Data</th>
                     <th className="px-4 py-2 text-right font-medium">Valor</th>
+                    <th className="px-4 py-2 font-medium">Categoria</th>
                     <th className="px-4 py-2 font-medium">Situação</th>
                   </tr>
                 </thead>
@@ -368,6 +396,20 @@ export default function ImportPanel({
                       <td className="whitespace-nowrap px-4 py-2 text-slate-600">{formatDate(row.date)}</td>
                       <td className="whitespace-nowrap px-4 py-2 text-right tabular-nums text-slate-800">
                         {row.amount === null ? '-' : money(row.amount)}
+                      </td>
+                      <td className="whitespace-nowrap px-4 py-2">
+                        <span className="text-slate-700">
+                          {(row.categoryId && categoryName.get(row.categoryId)) || '-'}
+                        </span>
+                        {categorySourceLabels[row.categorySource] && (
+                          <span
+                            className={`ml-2 rounded-full px-2 py-0.5 text-xs font-medium ${
+                              categorySourceLabels[row.categorySource]!.className
+                            }`}
+                          >
+                            {categorySourceLabels[row.categorySource]!.text}
+                          </span>
+                        )}
                       </td>
                       <td className="px-4 py-2">
                         {row.errors.length === 0 ? (
