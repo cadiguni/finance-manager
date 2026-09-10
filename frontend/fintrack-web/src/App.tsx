@@ -1,127 +1,49 @@
-import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
+import { ChevronLeft, ChevronRight, Loader2, Plus, RefreshCcw } from 'lucide-react'
 import {
-  ArrowDownCircle,
-  ArrowUpCircle,
-  CalendarDays,
-  CheckCircle2,
-  FileText,
-  Loader2,
-  Pencil,
-  Plus,
-  RefreshCcw,
-  Trash2,
-  Wallet,
-  X,
-} from 'lucide-react'
-import { api } from './api'
-import type {
-  Account,
-  AccountType,
-  Category,
-  CategoryKeywordRule,
-  CategoryType,
-  CreateAccountRequest,
-  CreateCategoryKeywordRuleRequest,
-  CreateCategoryRequest,
-  CreateInstallmentPurchaseRequest,
-  CreateRecurringRuleRequest,
-  CsvImportPreview,
-  ForecastMonth,
-  ImportBatch,
-  CreateTransactionRequest,
-  MonthlySummary,
-  RecurringRule,
-  RecurringFrequency,
-  Transaction,
-  TransactionType,
+  api,
+  type Account,
+  type Category,
+  type CategoryKeywordRule,
+  type CreateTransactionRequest,
+  type ForecastMonth,
+  type ImportBatch,
+  type MonthlySummary,
+  type RecurringRule,
+  type Transaction,
 } from './api'
+import { addMonths, monthNames, monthRange } from './lib/format'
+import {
+  draftFromTransaction,
+  emptyDraft,
+  emptyFilters,
+  type ListFilters,
+  type TransactionDraft,
+} from './lib/transactions'
+import ImportPanel from './components/ImportPanel'
+import Overview from './components/Overview'
+import Settings from './components/Settings'
+import TransactionDialog from './components/TransactionDialog'
+import TransactionList from './components/TransactionList'
+import { Button } from './components/ui'
 
-type TransactionFilters = {
-  startDate: string
-  endDate: string
-  categoryId: string
-  accountId: string
-  type: TransactionType | ''
-  isPaid: '' | 'true' | 'false'
-}
+const tabs = [
+  { id: 'overview', label: 'Resumo' },
+  { id: 'transactions', label: 'Lançamentos' },
+  { id: 'import', label: 'Importar' },
+  { id: 'settings', label: 'Cadastros' },
+] as const
 
-type ImportMode = 'csv' | 'excel' | 'card'
+type TabId = (typeof tabs)[number]['id']
 
-const currency = new Intl.NumberFormat('pt-BR', {
-  style: 'currency',
-  currency: 'BRL',
-})
+const now = new Date()
 
-const today = new Date()
-const currentYear = today.getFullYear()
-const currentMonth = today.getMonth() + 1
-const todayText = today.toISOString().slice(0, 10)
+export default function App() {
+  const [tab, setTab] = useState<TabId>('overview')
+  const [year, setYear] = useState(now.getFullYear())
+  const [month, setMonth] = useState(now.getMonth() + 1)
+  const [filters, setFilters] = useState<ListFilters>(emptyFilters)
 
-const Charts = lazy(() => import('./components/Charts'))
-
-const emptyTransactionForm: CreateTransactionRequest = {
-  accountId: '',
-  categoryId: '',
-  description: '',
-  amount: 0,
-  type: 'Expense',
-  date: todayText,
-  dueDate: '',
-  isPaid: false,
-  paymentDate: '',
-}
-
-const emptyAccountForm: CreateAccountRequest = {
-  name: '',
-  type: 'BankAccount',
-  initialBalance: 0,
-}
-
-const emptyCategoryForm: CreateCategoryRequest = {
-  name: '',
-  type: 'Expense',
-  parentCategoryId: null,
-}
-
-const emptyKeywordRuleForm: CreateCategoryKeywordRuleRequest = {
-  categoryId: '',
-  keyword: '',
-  transactionType: null,
-  priority: 0,
-  isActive: true,
-}
-
-const emptyInstallmentForm: CreateInstallmentPurchaseRequest = {
-  accountId: '',
-  categoryId: '',
-  description: '',
-  totalAmount: 0,
-  totalInstallments: 2,
-  startDate: todayText,
-  dueDay: null,
-}
-
-const emptyRecurringForm: CreateRecurringRuleRequest = {
-  accountId: '',
-  categoryId: '',
-  description: '',
-  amount: 0,
-  frequency: 'Monthly',
-  dayOfMonth: Number(todayText.slice(8, 10)),
-  startDate: todayText,
-  endDate: null,
-}
-
-const initialFilters: TransactionFilters = {
-  startDate: `${currentYear}-${String(currentMonth).padStart(2, '0')}-01`,
-  endDate: new Date(currentYear, currentMonth, 0).toISOString().slice(0, 10),
-  categoryId: '',
-  accountId: '',
-  type: '',
-  isPaid: '',
-}
-
-function App() {
   const [summary, setSummary] = useState<MonthlySummary | null>(null)
   const [transactions, setTransactions] = useState<Transaction[]>([])
   const [accounts, setAccounts] = useState<Account[]>([])
@@ -130,1902 +52,259 @@ function App() {
   const [forecast, setForecast] = useState<ForecastMonth[]>([])
   const [importHistory, setImportHistory] = useState<ImportBatch[]>([])
   const [keywordRules, setKeywordRules] = useState<CategoryKeywordRule[]>([])
-  const [transactionForm, setTransactionForm] =
-    useState<CreateTransactionRequest>(emptyTransactionForm)
-  const [accountForm, setAccountForm] = useState<CreateAccountRequest>(emptyAccountForm)
-  const [categoryForm, setCategoryForm] = useState<CreateCategoryRequest>(emptyCategoryForm)
-  const [keywordRuleForm, setKeywordRuleForm] =
-    useState<CreateCategoryKeywordRuleRequest>(emptyKeywordRuleForm)
-  const [installmentForm, setInstallmentForm] =
-    useState<CreateInstallmentPurchaseRequest>(emptyInstallmentForm)
-  const [recurringForm, setRecurringForm] =
-    useState<CreateRecurringRuleRequest>(emptyRecurringForm)
-  const [csvFileName, setCsvFileName] = useState('import.csv')
-  const [csvContent, setCsvContent] = useState('')
-  const [csvDefaultAccountId, setCsvDefaultAccountId] = useState('')
-  const [csvDefaultCategoryId, setCsvDefaultCategoryId] = useState('')
-  const [csvPreview, setCsvPreview] = useState<CsvImportPreview | null>(null)
-  const [importMode, setImportMode] = useState<ImportMode>('csv')
-  const [excelFileName, setExcelFileName] = useState('import.xlsx')
-  const [excelContentBase64, setExcelContentBase64] = useState('')
-  const [excelWorksheetName, setExcelWorksheetName] = useState('')
-  const [cardStatementFileName, setCardStatementFileName] = useState('fatura-cartao.txt')
-  const [cardStatementContent, setCardStatementContent] = useState('')
-  const [cardStatementContentBase64, setCardStatementContentBase64] = useState<string | null>(null)
-  const [cardStatementAccountId, setCardStatementAccountId] = useState('')
-  const [cardStatementDueDate, setCardStatementDueDate] = useState(todayText)
-  const [cardStatementIsPaid, setCardStatementIsPaid] = useState(false)
-  const [cardStatementPaymentDate, setCardStatementPaymentDate] = useState(todayText)
-  const [filters, setFilters] = useState<TransactionFilters>(initialFilters)
-  const [year, setYear] = useState(currentYear)
-  const [month, setMonth] = useState(currentMonth)
-  const [editingTransactionId, setEditingTransactionId] = useState<string | null>(null)
-  const [editingAccountId, setEditingAccountId] = useState<string | null>(null)
-  const [editingCategoryId, setEditingCategoryId] = useState<string | null>(null)
+
   const [isLoading, setIsLoading] = useState(true)
-  const [isSavingTransaction, setIsSavingTransaction] = useState(false)
-  const [isSavingAccount, setIsSavingAccount] = useState(false)
-  const [isSavingCategory, setIsSavingCategory] = useState(false)
-  const [isSavingKeywordRule, setIsSavingKeywordRule] = useState(false)
-  const [isSavingInstallment, setIsSavingInstallment] = useState(false)
-  const [isSavingRecurring, setIsSavingRecurring] = useState(false)
-  const [isImporting, setIsImporting] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [dialogDraft, setDialogDraft] = useState<TransactionDraft | null>(null)
+  const [editingId, setEditingId] = useState<string | null>(null)
+  const [isSaving, setIsSaving] = useState(false)
 
-  const accountById = useMemo(
-    () => new Map(accounts.map((account) => [account.id, account])),
-    [accounts],
-  )
+  const period = useMemo(() => monthRange(year, month), [year, month])
 
-  const categoryById = useMemo(
-    () => new Map(categories.map((category) => [category.id, category])),
-    [categories],
-  )
-
-  const selectedCategories = useMemo(() => {
-    return categories.filter(
-      (category) =>
-        category.type === 'Both' || category.type === transactionForm.type,
-    )
-  }, [categories, transactionForm.type])
-
-  const expenseCategories = useMemo(
-    () => categories.filter((category) => category.type === 'Expense' || category.type === 'Both'),
-    [categories],
-  )
-
-  const loadData = useCallback(async (options: { showLoading?: boolean } = {}) => {
-    const showLoading = options.showLoading ?? true
-    if (showLoading) {
-      setIsLoading(true)
-      setError(null)
-    }
-
+  const loadData = useCallback(async () => {
     try {
       const [
         summaryData,
         transactionsData,
         accountsData,
         categoriesData,
-        recurringRulesData,
+        recurringData,
         forecastData,
-        importHistoryData,
-        keywordRulesData,
-      ] =
-        await Promise.all([
-          api.getMonthlySummary(year, month),
-          api.getTransactions({
-            startDate: filters.startDate,
-            endDate: filters.endDate,
-            categoryId: filters.categoryId,
-            accountId: filters.accountId,
-            type: filters.type,
-            isPaid: filters.isPaid === '' ? '' : filters.isPaid === 'true',
-          }),
-          api.getAccounts(),
-          api.getCategories(),
-          api.getRecurringRules(),
-          api.getForecast(year, month, 6),
-          api.getImportHistory(),
-          api.getCategoryKeywordRules(),
-        ])
+        historyData,
+        rulesData,
+      ] = await Promise.all([
+        api.getMonthlySummary(year, month),
+        api.getTransactions({
+          startDate: period.startDate,
+          endDate: period.endDate,
+          type: filters.type,
+          accountId: filters.accountId,
+          categoryId: filters.categoryId,
+          isPaid: filters.isPaid === '' ? '' : filters.isPaid === 'true',
+        }),
+        api.getAccounts(),
+        api.getCategories(),
+        api.getRecurringRules(),
+        api.getForecast(year, month, 6),
+        api.getImportHistory(),
+        api.getCategoryKeywordRules(),
+      ])
 
       setSummary(summaryData)
       setTransactions(transactionsData)
       setAccounts(accountsData)
       setCategories(categoriesData)
-      setRecurringRules(recurringRulesData)
+      setRecurringRules(recurringData)
       setForecast(forecastData)
-      setImportHistory(importHistoryData)
-      setKeywordRules(keywordRulesData)
+      setImportHistory(historyData)
+      setKeywordRules(rulesData)
+      setError(null)
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Erro ao carregar dados.')
+      setError(err instanceof Error ? err.message : 'Erro ao carregar os dados.')
     } finally {
       setIsLoading(false)
     }
-  }, [
-    filters.accountId,
-    filters.categoryId,
-    filters.endDate,
-    filters.isPaid,
-    filters.startDate,
-    filters.type,
-    month,
-    year,
-  ])
+  }, [filters, month, period.endDate, period.startDate, year])
 
   useEffect(() => {
-    const timeoutId = window.setTimeout(() => {
-      void loadData({ showLoading: false })
-    }, 0)
-
-    return () => window.clearTimeout(timeoutId)
+    // Fetching on mount and whenever the period or filters change is what this effect is for.
+    // Every setState inside loadData happens after the network round-trip, not synchronously.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    void loadData()
   }, [loadData])
 
-  function applyMonthToFilters() {
-    const startDate = `${year}-${String(month).padStart(2, '0')}-01`
-    const endDate = new Date(year, month, 0).toISOString().slice(0, 10)
-    setFilters((current) => ({ ...current, startDate, endDate }))
+  function openNew() {
+    setEditingId(null)
+    setDialogDraft(emptyDraft(accounts[0]?.id ?? ''))
   }
 
-  async function handleSaveTransaction(event: React.FormEvent<HTMLFormElement>) {
-    event.preventDefault()
-    setIsSavingTransaction(true)
+  function openEdit(transaction: Transaction) {
+    setEditingId(transaction.id)
+    setDialogDraft(draftFromTransaction(transaction))
+  }
+
+  async function saveTransaction(payload: CreateTransactionRequest) {
+    setIsSaving(true)
     setError(null)
 
     try {
-      const payload = {
-        ...transactionForm,
-        amount: Number(transactionForm.amount),
-        dueDate: transactionForm.dueDate || null,
-        paymentDate: transactionForm.isPaid
-          ? transactionForm.paymentDate || transactionForm.date
-          : null,
-      }
-
-      if (editingTransactionId) {
-        await api.updateTransaction(editingTransactionId, payload)
+      if (editingId) {
+        await api.updateTransaction(editingId, payload)
       } else {
         await api.createTransaction(payload)
       }
 
-      setTransactionForm({
-        ...emptyTransactionForm,
-        accountId: transactionForm.accountId,
-        date: transactionForm.date,
-      })
-      setEditingTransactionId(null)
+      setDialogDraft(null)
+      setEditingId(null)
       await loadData()
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Erro ao salvar lancamento.')
+      setError(err instanceof Error ? err.message : 'Erro ao salvar o lançamento.')
     } finally {
-      setIsSavingTransaction(false)
+      setIsSaving(false)
     }
   }
 
-  async function handleSaveAccount(event: React.FormEvent<HTMLFormElement>) {
-    event.preventDefault()
-    setIsSavingAccount(true)
-    setError(null)
-
-    try {
-      const payload = {
-        ...accountForm,
-        initialBalance: Number(accountForm.initialBalance),
-      }
-
-      if (editingAccountId) {
-        await api.updateAccount(editingAccountId, payload)
-      } else {
-        const account = await api.createAccount(payload)
-        setTransactionForm((current) => ({ ...current, accountId: account.id }))
-      }
-
-      setAccountForm(emptyAccountForm)
-      setEditingAccountId(null)
-      await loadData()
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Erro ao salvar conta.')
-    } finally {
-      setIsSavingAccount(false)
-    }
-  }
-
-  async function handleSaveCategory(event: React.FormEvent<HTMLFormElement>) {
-    event.preventDefault()
-    setIsSavingCategory(true)
-    setError(null)
-
-    try {
-      if (editingCategoryId) {
-        await api.updateCategory(editingCategoryId, categoryForm)
-      } else {
-        const category = await api.createCategory(categoryForm)
-        setTransactionForm((current) => ({
-          ...current,
-          categoryId: category.id,
-          type: category.type === 'Income' ? 'Income' : current.type,
-        }))
-      }
-
-      setCategoryForm(emptyCategoryForm)
-      setEditingCategoryId(null)
-      await loadData()
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Erro ao salvar categoria.')
-    } finally {
-      setIsSavingCategory(false)
-    }
-  }
-
-  async function handleSaveKeywordRule(event: React.FormEvent<HTMLFormElement>) {
-    event.preventDefault()
-    setIsSavingKeywordRule(true)
-    setError(null)
-
-    try {
-      await api.createCategoryKeywordRule({
-        ...keywordRuleForm,
-        keyword: keywordRuleForm.keyword.trim(),
-        priority: Number(keywordRuleForm.priority),
-        transactionType: keywordRuleForm.transactionType || null,
-      })
-      setKeywordRuleForm(emptyKeywordRuleForm)
-      await loadData()
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Erro ao salvar regra.')
-    } finally {
-      setIsSavingKeywordRule(false)
-    }
-  }
-
-  async function handleSaveInstallment(event: React.FormEvent<HTMLFormElement>) {
-    event.preventDefault()
-    setIsSavingInstallment(true)
-    setError(null)
-
-    try {
-      await api.createInstallmentPurchase({
-        ...installmentForm,
-        totalAmount: Number(installmentForm.totalAmount),
-        totalInstallments: Number(installmentForm.totalInstallments),
-        dueDay: installmentForm.dueDay ? Number(installmentForm.dueDay) : null,
-      })
-      setInstallmentForm({
-        ...emptyInstallmentForm,
-        accountId: installmentForm.accountId,
-        categoryId: installmentForm.categoryId,
-      })
-      await loadData()
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Erro ao gerar parcelas.')
-    } finally {
-      setIsSavingInstallment(false)
-    }
-  }
-
-  async function handleSaveRecurring(event: React.FormEvent<HTMLFormElement>) {
-    event.preventDefault()
-    setIsSavingRecurring(true)
-    setError(null)
-
-    try {
-      await api.createRecurringRule({
-        ...recurringForm,
-        amount: Number(recurringForm.amount),
-        dayOfMonth: Number(recurringForm.dayOfMonth),
-        endDate: recurringForm.endDate || null,
-      })
-      setRecurringForm({
-        ...emptyRecurringForm,
-        accountId: recurringForm.accountId,
-        categoryId: recurringForm.categoryId,
-      })
-      await loadData()
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Erro ao salvar recorrencia.')
-    } finally {
-      setIsSavingRecurring(false)
-    }
-  }
-
-  async function generateRecurringTransactions() {
-    const throughDate = new Date(year, month + 2, 0).toISOString().slice(0, 10)
-    await runAction(
-      async () => {
-        const result = await api.generateRecurringTransactions(throughDate)
-        window.alert(`${result.createdTransactions} lancamento(s) recorrente(s) gerado(s).`)
-      },
-      'Erro ao gerar recorrencias.',
-    )
-  }
-
-  async function previewCsvImport() {
-    setIsImporting(true)
-    setError(null)
-
-    try {
-      const preview = await api.previewCsvImport(
-        csvFileName,
-        csvContent,
-        csvDefaultAccountId || null,
-        csvDefaultCategoryId || null,
-      )
-      setCsvPreview(preview)
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Erro ao validar CSV.')
-    } finally {
-      setIsImporting(false)
-    }
-  }
-
-  async function commitCsvImport() {
-    setIsImporting(true)
-    setError(null)
-
-    try {
-      await api.commitCsvImport(
-        csvFileName,
-        csvContent,
-        csvDefaultAccountId || null,
-        csvDefaultCategoryId || null,
-      )
-      setCsvContent('')
-      setCsvPreview(null)
-      await loadData()
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Erro ao importar CSV.')
-    } finally {
-      setIsImporting(false)
-    }
-  }
-
-  async function previewExcelImport() {
-    setIsImporting(true)
-    setError(null)
-
-    try {
-      const preview = await api.previewExcelImport(
-        excelFileName,
-        excelContentBase64,
-        excelWorksheetName.trim() || null,
-      )
-      setCsvPreview(preview)
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Erro ao validar Excel.')
-    } finally {
-      setIsImporting(false)
-    }
-  }
-
-  async function commitExcelImport() {
-    setIsImporting(true)
-    setError(null)
-
-    try {
-      await api.commitExcelImport(
-        excelFileName,
-        excelContentBase64,
-        excelWorksheetName.trim() || null,
-      )
-      setExcelContentBase64('')
-      setCsvPreview(null)
-      await loadData()
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Erro ao importar Excel.')
-    } finally {
-      setIsImporting(false)
-    }
-  }
-
-  function buildCardStatementPayload() {
-    return {
-      fileName: cardStatementFileName,
-      content: cardStatementContent,
-      contentBase64: cardStatementContentBase64,
-      accountId: cardStatementAccountId,
-      dueDate: cardStatementDueDate,
-      isPaid: cardStatementIsPaid,
-      paymentDate: cardStatementIsPaid ? cardStatementPaymentDate || cardStatementDueDate : null,
-    }
-  }
-
-  async function previewCardStatementImport() {
-    setIsImporting(true)
-    setError(null)
-
-    try {
-      const preview = await api.previewCardStatementImport(buildCardStatementPayload())
-      setCsvPreview(preview)
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Erro ao validar fatura.')
-    } finally {
-      setIsImporting(false)
-    }
-  }
-
-  async function commitCardStatementImport() {
-    setIsImporting(true)
-    setError(null)
-
-    try {
-      await api.commitCardStatementImport(buildCardStatementPayload())
-      setCardStatementContent('')
-      setCardStatementContentBase64(null)
-      setCsvPreview(null)
-      await loadData()
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Erro ao importar fatura.')
-    } finally {
-      setIsImporting(false)
-    }
-  }
-
-  async function selectExcelFile(file: File | null) {
-    setCsvPreview(null)
-    setExcelContentBase64('')
-
-    if (!file) {
-      return
-    }
-
-    setExcelFileName(file.name)
-    setExcelContentBase64(await readFileAsBase64(file))
-  }
-
-  async function selectCardStatementFile(file: File | null) {
-    setCsvPreview(null)
-    setCardStatementContent('')
-    setCardStatementContentBase64(null)
-
-    if (!file) {
-      return
-    }
-
-    setCardStatementFileName(file.name)
-    if (file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf')) {
-      setCardStatementContentBase64(await readFileAsBase64(file))
-      return
-    }
-
-    setCardStatementContent(await readFileAsText(file))
-  }
-
-  function editTransaction(transaction: Transaction) {
-    setEditingTransactionId(transaction.id)
-    setTransactionForm({
-      accountId: transaction.accountId,
-      categoryId: transaction.categoryId,
-      description: transaction.description,
-      amount: transaction.amount,
-      type: transaction.type,
-      date: transaction.date,
-      dueDate: transaction.dueDate ?? '',
-      isPaid: transaction.isPaid,
-      paymentDate: transaction.paymentDate ?? '',
-    })
-  }
-
-  function editAccount(account: Account) {
-    setEditingAccountId(account.id)
-    setAccountForm({
-      name: account.name,
-      type: account.type,
-      initialBalance: account.initialBalance,
-    })
-  }
-
-  function editCategory(category: Category) {
-    setEditingCategoryId(category.id)
-    setCategoryForm({
-      name: category.name,
-      type: category.type,
-      parentCategoryId: category.parentCategoryId,
-    })
-  }
-
-  async function deleteTransaction(transaction: Transaction) {
-    if (!window.confirm(`Excluir o lancamento "${transaction.description}"?`)) {
-      return
-    }
-
-    await runAction(() => api.deleteTransaction(transaction.id), 'Erro ao excluir lancamento.')
-  }
-
-  async function deleteAccount(account: Account) {
-    if (!window.confirm(`Excluir a conta "${account.name}"?`)) {
-      return
-    }
-
-    await runAction(() => api.deleteAccount(account.id), 'Erro ao excluir conta.')
-  }
-
-  async function deleteCategory(category: Category) {
-    if (!window.confirm(`Excluir a categoria "${category.name}"?`)) {
-      return
-    }
-
-    await runAction(() => api.deleteCategory(category.id), 'Erro ao excluir categoria.')
-  }
-
-  async function deleteKeywordRule(rule: CategoryKeywordRule) {
-    if (!window.confirm(`Excluir a regra "${rule.keyword}"?`)) {
-      return
-    }
-
-    await runAction(() => api.deleteCategoryKeywordRule(rule.id), 'Erro ao excluir regra.')
-  }
-
-  async function togglePaid(transaction: Transaction) {
-    await runAction(
-      () =>
-        api.updateTransaction(transaction.id, {
-          accountId: transaction.accountId,
-          categoryId: transaction.categoryId,
-          description: transaction.description,
-          amount: transaction.amount,
-          type: transaction.type,
-          date: transaction.date,
-          dueDate: transaction.dueDate,
-          isPaid: !transaction.isPaid,
-          paymentDate: transaction.isPaid ? null : todayText,
-        }),
-      'Erro ao atualizar pagamento.',
-    )
-  }
-
-  async function runAction(action: () => Promise<void>, fallbackError: string) {
+  async function runAction(action: () => Promise<unknown>) {
     setError(null)
 
     try {
       await action()
       await loadData()
     } catch (err) {
-      setError(err instanceof Error ? err.message : fallbackError)
+      setError(err instanceof Error ? err.message : 'Não foi possível concluir a ação.')
     }
   }
 
-  const hasBaseData = accounts.length > 0 && categories.length > 0
+  function deleteTransaction(transaction: Transaction) {
+    if (window.confirm(`Excluir "${transaction.description}"?`)) {
+      void runAction(() => api.deleteTransaction(transaction.id))
+    }
+  }
+
+  function togglePaid(transaction: Transaction) {
+    void runAction(() =>
+      api.updateTransaction(transaction.id, {
+        accountId: transaction.accountId,
+        categoryId: transaction.categoryId,
+        description: transaction.description,
+        amount: transaction.amount,
+        type: transaction.type,
+        date: transaction.date,
+        dueDate: transaction.dueDate,
+        isPaid: !transaction.isPaid,
+        paymentDate: transaction.isPaid ? null : transaction.date,
+      }),
+    )
+  }
+
+  function shiftMonth(delta: number) {
+    const next = addMonths(year, month, delta)
+    setYear(next.year)
+    setMonth(next.month)
+  }
 
   return (
-    <main className="min-h-screen bg-slate-50 text-slate-950">
-      <header className="border-b border-slate-200 bg-white">
-        <div className="mx-auto flex max-w-7xl flex-col gap-4 px-4 py-5 sm:flex-row sm:items-center sm:justify-between">
-          <div>
-            <p className="text-sm font-medium text-teal-700">FinTrack</p>
-            <h1 className="text-2xl font-semibold tracking-tight">Dashboard financeiro</h1>
+    <div className="min-h-screen bg-slate-50 text-slate-900">
+      <header className="sticky top-0 z-40 border-b border-slate-200 bg-white">
+        <div className="mx-auto flex max-w-6xl flex-wrap items-center gap-3 px-4 py-3">
+          <p className="mr-auto text-lg font-semibold tracking-tight">
+            Fin<span className="text-teal-700">Track</span>
+          </p>
+
+          <div className="flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-1 py-1">
+            <button
+              className="rounded-md p-1 text-slate-500 hover:bg-slate-100"
+              title="Mês anterior"
+              type="button"
+              onClick={() => shiftMonth(-1)}
+            >
+              <ChevronLeft size={18} />
+            </button>
+            <span className="min-w-36 text-center text-sm font-medium">
+              {monthNames[month - 1]} {year}
+            </span>
+            <button
+              className="rounded-md p-1 text-slate-500 hover:bg-slate-100"
+              title="Próximo mês"
+              type="button"
+              onClick={() => shiftMonth(1)}
+            >
+              <ChevronRight size={18} />
+            </button>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
-            <select
-              className="rounded-md border border-slate-300 bg-white px-3 py-2 text-sm"
-              value={month}
-              onChange={(event) => setMonth(Number(event.target.value))}
-            >
-              {Array.from({ length: 12 }, (_, index) => index + 1).map((value) => (
-                <option key={value} value={value}>
-                  {String(value).padStart(2, '0')}
-                </option>
-              ))}
-            </select>
-            <input
-              className="w-24 rounded-md border border-slate-300 px-3 py-2 text-sm"
-              type="number"
-              value={year}
-              onChange={(event) => setYear(Number(event.target.value))}
-            />
-            <button
-              className="rounded-md border border-slate-300 px-3 py-2 text-sm font-medium hover:bg-slate-100"
-              type="button"
-              onClick={applyMonthToFilters}
-            >
-              Usar mes
-            </button>
-            <button
-              className="inline-flex items-center gap-2 rounded-md bg-slate-950 px-3 py-2 text-sm font-medium text-white hover:bg-slate-800"
-              type="button"
-              onClick={() => void loadData()}
-            >
-              <RefreshCcw size={16} />
-              Atualizar
-            </button>
-          </div>
+          <Button variant="secondary" onClick={() => void loadData()}>
+            <RefreshCcw size={16} />
+            <span className="hidden sm:inline">Atualizar</span>
+          </Button>
+          <Button onClick={openNew}>
+            <Plus size={16} />
+            Novo lançamento
+          </Button>
         </div>
+
+        <nav className="mx-auto flex max-w-6xl gap-1 overflow-x-auto px-4">
+          {tabs.map((item) => (
+            <button
+              key={item.id}
+              className={`-mb-px border-b-2 px-3 py-2 text-sm font-medium transition ${
+                tab === item.id
+                  ? 'border-teal-700 text-teal-800'
+                  : 'border-transparent text-slate-500 hover:text-slate-800'
+              }`}
+              type="button"
+              onClick={() => setTab(item.id)}
+            >
+              {item.label}
+            </button>
+          ))}
+        </nav>
       </header>
 
-      <div className="mx-auto grid max-w-7xl gap-6 px-4 py-6 lg:grid-cols-[1fr_390px]">
-        <section className="space-y-6">
-          {error && (
-            <div className="rounded-md border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">
-              {error}
-            </div>
-          )}
+      <main className="mx-auto max-w-6xl space-y-4 px-4 py-5">
+        {error && (
+          <p className="rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">
+            {error}
+          </p>
+        )}
 
-          {isLoading ? (
-            <div className="flex h-64 items-center justify-center rounded-md border border-slate-200 bg-white">
-              <Loader2 className="animate-spin text-slate-500" />
-            </div>
-          ) : (
-            <>
-              <SummaryCards summary={summary} />
-              <Suspense
-                fallback={
-                  <div className="h-72 rounded-md border border-slate-200 bg-white p-4 shadow-sm" />
-                }
-              >
-                <Charts summary={summary} />
-              </Suspense>
-              <ForecastPanel forecast={forecast} />
-              <TransactionFiltersPanel
+        {isLoading ? (
+          <div className="flex h-64 items-center justify-center">
+            <Loader2 className="animate-spin text-slate-400" />
+          </div>
+        ) : (
+          <>
+            {tab === 'overview' && <Overview forecast={forecast} summary={summary} />}
+
+            {tab === 'transactions' && (
+              <TransactionList
                 accounts={accounts}
                 categories={categories}
                 filters={filters}
-                onChange={setFilters}
-                onSubmit={() => void loadData()}
-              />
-              <TransactionsTable
-                accountById={accountById}
-                categoryById={categoryById}
-                onDelete={deleteTransaction}
-                onEdit={editTransaction}
-                onTogglePaid={togglePaid}
                 transactions={transactions}
+                onDelete={deleteTransaction}
+                onEdit={openEdit}
+                onFiltersChange={setFilters}
+                onTogglePaid={togglePaid}
               />
-              <ManageLists
-                accounts={accounts}
-                categories={categories}
-                onDeleteAccount={deleteAccount}
-                onDeleteCategory={deleteCategory}
-                onEditAccount={editAccount}
-                onEditCategory={editCategory}
-              />
+            )}
+
+            {tab === 'import' && (
               <ImportPanel
                 accounts={accounts}
-                cardStatementAccountId={cardStatementAccountId}
-                cardStatementContent={cardStatementContent}
-                cardStatementContentBase64={cardStatementContentBase64}
-                cardStatementDueDate={cardStatementDueDate}
-                cardStatementFileName={cardStatementFileName}
-                cardStatementIsPaid={cardStatementIsPaid}
-                cardStatementPaymentDate={cardStatementPaymentDate}
                 categories={categories}
-                csvDefaultAccountId={csvDefaultAccountId}
-                csvDefaultCategoryId={csvDefaultCategoryId}
-                excelFileName={excelFileName}
-                excelReady={Boolean(excelContentBase64)}
-                excelWorksheetName={excelWorksheetName}
-                fileName={csvFileName}
                 history={importHistory}
-                importMode={importMode}
-                isImporting={isImporting}
-                onCardStatementAccountIdChange={setCardStatementAccountId}
-                onCardStatementContentChange={setCardStatementContent}
-                onCardStatementDueDateChange={setCardStatementDueDate}
-                onCardStatementFileNameChange={setCardStatementFileName}
-                onCardStatementIsPaidChange={setCardStatementIsPaid}
-                onCardStatementPaymentDateChange={setCardStatementPaymentDate}
-                onCardStatementTextFileChange={(file) => void selectCardStatementFile(file)}
-                onCommit={() => {
-                  if (importMode === 'csv') {
-                    void commitCsvImport()
-                  } else if (importMode === 'excel') {
-                    void commitExcelImport()
-                  } else {
-                    void commitCardStatementImport()
-                  }
-                }}
-                onContentChange={setCsvContent}
-                onCsvDefaultAccountIdChange={setCsvDefaultAccountId}
-                onCsvDefaultCategoryIdChange={setCsvDefaultCategoryId}
-                onExcelFileChange={(file) => void selectExcelFile(file)}
-                onExcelWorksheetNameChange={setExcelWorksheetName}
-                onFileNameChange={setCsvFileName}
-                onModeChange={(mode) => {
-                  setImportMode(mode)
-                  setCsvPreview(null)
-                }}
-                onPreview={() => {
-                  if (importMode === 'csv') {
-                    void previewCsvImport()
-                  } else if (importMode === 'excel') {
-                    void previewExcelImport()
-                  } else {
-                    void previewCardStatementImport()
-                  }
-                }}
-                preview={csvPreview}
-                value={csvContent}
+                onImported={loadData}
               />
-              <CategorizationPanel
-                categories={categories}
-                form={keywordRuleForm}
-                isSaving={isSavingKeywordRule}
-                onChange={setKeywordRuleForm}
-                onDelete={deleteKeywordRule}
-                onSubmit={handleSaveKeywordRule}
-                rules={keywordRules}
-              />
-            </>
-          )}
-        </section>
-
-        <aside className="space-y-4">
-          <AccountForm
-            form={accountForm}
-            isEditing={Boolean(editingAccountId)}
-            isSaving={isSavingAccount}
-            onCancel={() => {
-              setEditingAccountId(null)
-              setAccountForm(emptyAccountForm)
-            }}
-            onChange={setAccountForm}
-            onSubmit={handleSaveAccount}
-          />
-
-          <CategoryForm
-            form={categoryForm}
-            isEditing={Boolean(editingCategoryId)}
-            isSaving={isSavingCategory}
-            onCancel={() => {
-              setEditingCategoryId(null)
-              setCategoryForm(emptyCategoryForm)
-            }}
-            onChange={setCategoryForm}
-            onSubmit={handleSaveCategory}
-          />
-
-          <InstallmentForm
-            accounts={accounts}
-            categories={expenseCategories}
-            form={installmentForm}
-            hasBaseData={hasBaseData}
-            isSaving={isSavingInstallment}
-            onChange={setInstallmentForm}
-            onSubmit={handleSaveInstallment}
-          />
-
-          <RecurringForm
-            accounts={accounts}
-            categories={expenseCategories}
-            form={recurringForm}
-            hasBaseData={hasBaseData}
-            isSaving={isSavingRecurring}
-            onChange={setRecurringForm}
-            onGenerate={() => void generateRecurringTransactions()}
-            onSubmit={handleSaveRecurring}
-            rules={recurringRules}
-          />
-
-          <TransactionForm
-            accounts={accounts}
-            categories={selectedCategories}
-            form={transactionForm}
-            hasBaseData={hasBaseData}
-            isEditing={Boolean(editingTransactionId)}
-            isSaving={isSavingTransaction}
-            onCancel={() => {
-              setEditingTransactionId(null)
-              setTransactionForm(emptyTransactionForm)
-            }}
-            onChange={setTransactionForm}
-            onSubmit={handleSaveTransaction}
-          />
-        </aside>
-      </div>
-    </main>
-  )
-}
-
-function readFileAsBase64(file: File) {
-  return new Promise<string>((resolve, reject) => {
-    const reader = new FileReader()
-    reader.onload = () => {
-      const result = String(reader.result ?? '')
-      resolve(result.includes(',') ? result.split(',')[1] : result)
-    }
-    reader.onerror = () => reject(reader.error)
-    reader.readAsDataURL(file)
-  })
-}
-
-function readFileAsText(file: File) {
-  return new Promise<string>((resolve, reject) => {
-    const reader = new FileReader()
-    reader.onload = () => resolve(String(reader.result ?? ''))
-    reader.onerror = () => reject(reader.error)
-    reader.readAsText(file)
-  })
-}
-
-function SummaryCards({ summary }: { summary: MonthlySummary | null }) {
-  const cards = [
-    { label: 'Receitas', value: summary?.totalIncome ?? 0, icon: ArrowUpCircle, className: 'text-emerald-700' },
-    { label: 'Despesas', value: summary?.totalExpense ?? 0, icon: ArrowDownCircle, className: 'text-red-700' },
-    { label: 'Saldo', value: summary?.balance ?? 0, icon: Wallet, className: 'text-slate-900' },
-    { label: 'Pendentes', value: summary?.unpaidExpenses ?? 0, icon: CalendarDays, className: 'text-amber-700' },
-  ]
-
-  return (
-    <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
-      {cards.map((card) => {
-        const Icon = card.icon
-        return (
-          <div key={card.label} className="rounded-md border border-slate-200 bg-white p-4 shadow-sm">
-            <div className="mb-3 flex items-center justify-between">
-              <p className="text-sm font-medium text-slate-500">{card.label}</p>
-              <Icon className={card.className} size={20} />
-            </div>
-            <p className="text-2xl font-semibold">{currency.format(card.value)}</p>
-          </div>
-        )
-      })}
-    </div>
-  )
-}
-
-function ForecastPanel({ forecast }: { forecast: ForecastMonth[] }) {
-  return (
-    <div className="overflow-hidden rounded-md border border-slate-200 bg-white shadow-sm">
-      <div className="border-b border-slate-200 px-4 py-3">
-        <h2 className="font-semibold">Previsao dos proximos meses</h2>
-      </div>
-      <div className="grid gap-px bg-slate-200 sm:grid-cols-2 xl:grid-cols-3">
-        {forecast.map((month) => (
-          <div key={`${month.year}-${month.month}`} className="bg-white p-4">
-            <p className="text-sm font-medium text-slate-500">
-              {String(month.month).padStart(2, '0')}/{month.year}
-            </p>
-            <p className={`mt-2 text-xl font-semibold ${month.balance >= 0 ? 'text-emerald-700' : 'text-red-700'}`}>
-              {currency.format(month.balance)}
-            </p>
-            <div className="mt-3 space-y-1 text-xs text-slate-500">
-              <p>Receitas: {currency.format(month.income)}</p>
-              <p>Despesas: {currency.format(month.expense)}</p>
-              <p>Recorrencias previstas: {currency.format(month.projectedRecurringExpenses)}</p>
-            </div>
-          </div>
-        ))}
-      </div>
-    </div>
-  )
-}
-
-function TransactionFiltersPanel({
-  accounts,
-  categories,
-  filters,
-  onChange,
-  onSubmit,
-}: {
-  accounts: Account[]
-  categories: Category[]
-  filters: TransactionFilters
-  onChange: (filters: TransactionFilters) => void
-  onSubmit: () => void
-}) {
-  return (
-    <div className="rounded-md border border-slate-200 bg-white p-4 shadow-sm">
-      <div className="mb-4 flex items-center justify-between">
-        <h2 className="font-semibold">Filtros de lancamentos</h2>
-        <button
-          className="rounded-md bg-slate-950 px-3 py-2 text-sm font-medium text-white hover:bg-slate-800"
-          type="button"
-          onClick={onSubmit}
-        >
-          Filtrar
-        </button>
-      </div>
-      <div className="grid gap-3 md:grid-cols-3 xl:grid-cols-6">
-        <Input label="Inicio" type="date" value={filters.startDate} onChange={(value) => onChange({ ...filters, startDate: value })} />
-        <Input label="Fim" type="date" value={filters.endDate} onChange={(value) => onChange({ ...filters, endDate: value })} />
-        <Select label="Tipo" value={filters.type} onChange={(value) => onChange({ ...filters, type: value as TransactionType | '' })}>
-          <option value="">Todos</option>
-          <option value="Income">Receita</option>
-          <option value="Expense">Despesa</option>
-        </Select>
-        <Select label="Status" value={filters.isPaid} onChange={(value) => onChange({ ...filters, isPaid: value as TransactionFilters['isPaid'] })}>
-          <option value="">Todos</option>
-          <option value="true">Pago</option>
-          <option value="false">Pendente</option>
-        </Select>
-        <Select label="Conta" value={filters.accountId} onChange={(value) => onChange({ ...filters, accountId: value })}>
-          <option value="">Todas</option>
-          {accounts.map((account) => (
-            <option key={account.id} value={account.id}>{account.name}</option>
-          ))}
-        </Select>
-        <Select label="Categoria" value={filters.categoryId} onChange={(value) => onChange({ ...filters, categoryId: value })}>
-          <option value="">Todas</option>
-          {categories.map((category) => (
-            <option key={category.id} value={category.id}>{category.name}</option>
-          ))}
-        </Select>
-      </div>
-    </div>
-  )
-}
-
-function TransactionsTable({
-  accountById,
-  categoryById,
-  onDelete,
-  onEdit,
-  onTogglePaid,
-  transactions,
-}: {
-  accountById: Map<string, Account>
-  categoryById: Map<string, Category>
-  onDelete: (transaction: Transaction) => void
-  onEdit: (transaction: Transaction) => void
-  onTogglePaid: (transaction: Transaction) => void
-  transactions: Transaction[]
-}) {
-  return (
-    <div className="overflow-hidden rounded-md border border-slate-200 bg-white shadow-sm">
-      <div className="border-b border-slate-200 px-4 py-3">
-        <h2 className="font-semibold">Lancamentos</h2>
-      </div>
-      <div className="overflow-x-auto">
-        <table className="min-w-full divide-y divide-slate-200 text-sm">
-          <thead className="bg-slate-50 text-left text-slate-500">
-            <tr>
-              <th className="px-4 py-3 font-medium">Data</th>
-              <th className="px-4 py-3 font-medium">Descricao</th>
-              <th className="px-4 py-3 font-medium">Conta</th>
-              <th className="px-4 py-3 font-medium">Categoria</th>
-              <th className="px-4 py-3 text-right font-medium">Valor</th>
-              <th className="px-4 py-3 font-medium">Status</th>
-              <th className="px-4 py-3 text-right font-medium">Acoes</th>
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-slate-100">
-            {transactions.length === 0 ? (
-              <tr>
-                <td className="px-4 py-8 text-center text-slate-500" colSpan={7}>
-                  Nenhum lancamento encontrado.
-                </td>
-              </tr>
-            ) : (
-              transactions.map((transaction) => (
-                <tr key={transaction.id}>
-                  <td className="whitespace-nowrap px-4 py-3">{transaction.date}</td>
-                  <td className="min-w-52 px-4 py-3 font-medium text-slate-800">{transaction.description}</td>
-                  <td className="px-4 py-3">{accountById.get(transaction.accountId)?.name ?? '-'}</td>
-                  <td className="px-4 py-3">{categoryById.get(transaction.categoryId)?.name ?? '-'}</td>
-                  <td className={`whitespace-nowrap px-4 py-3 text-right font-semibold ${transaction.type === 'Income' ? 'text-emerald-700' : 'text-red-700'}`}>
-                    {currency.format(transaction.amount)}
-                  </td>
-                  <td className="px-4 py-3">
-                    <span className={`rounded-full px-2 py-1 text-xs font-medium ${transaction.isPaid ? 'bg-emerald-50 text-emerald-700' : 'bg-amber-50 text-amber-700'}`}>
-                      {transaction.isPaid ? 'Pago' : 'Pendente'}
-                    </span>
-                  </td>
-                  <td className="px-4 py-3">
-                    <ActionButtons
-                      onDelete={() => onDelete(transaction)}
-                      onEdit={() => onEdit(transaction)}
-                      onToggle={() => onTogglePaid(transaction)}
-                      toggleTitle={transaction.isPaid ? 'Marcar como pendente' : 'Marcar como pago'}
-                    />
-                  </td>
-                </tr>
-              ))
             )}
-          </tbody>
-        </table>
-      </div>
-    </div>
-  )
-}
 
-function ManageLists({
-  accounts,
-  categories,
-  onDeleteAccount,
-  onDeleteCategory,
-  onEditAccount,
-  onEditCategory,
-}: {
-  accounts: Account[]
-  categories: Category[]
-  onDeleteAccount: (account: Account) => void
-  onDeleteCategory: (category: Category) => void
-  onEditAccount: (account: Account) => void
-  onEditCategory: (category: Category) => void
-}) {
-  return (
-    <div className="grid gap-4 xl:grid-cols-2">
-      <SimpleList
-        emptyText="Nenhuma conta cadastrada."
-        items={accounts}
-        title="Contas"
-        renderMeta={(account) => `${account.type} - ${currency.format(account.initialBalance)}`}
-        onDelete={onDeleteAccount}
-        onEdit={onEditAccount}
-      />
-      <SimpleList
-        emptyText="Nenhuma categoria cadastrada."
-        items={categories}
-        title="Categorias"
-        renderMeta={(category) => category.type}
-        onDelete={onDeleteCategory}
-        onEdit={onEditCategory}
-      />
-    </div>
-  )
-}
-
-function CategorizationPanel({
-  categories,
-  form,
-  isSaving,
-  onChange,
-  onDelete,
-  onSubmit,
-  rules,
-}: {
-  categories: Category[]
-  form: CreateCategoryKeywordRuleRequest
-  isSaving: boolean
-  onChange: (form: CreateCategoryKeywordRuleRequest) => void
-  onDelete: (rule: CategoryKeywordRule) => void
-  onSubmit: (event: React.FormEvent<HTMLFormElement>) => void
-  rules: CategoryKeywordRule[]
-}) {
-  return (
-    <div className="rounded-md border border-slate-200 bg-white p-4 shadow-sm">
-      <div className="mb-4 flex items-center gap-2">
-        <FileText className="text-teal-700" size={18} />
-        <h2 className="font-semibold">Categorizacao por palavras-chave</h2>
-      </div>
-      <div className="grid gap-4 xl:grid-cols-[360px_1fr]">
-        <form className="space-y-3" onSubmit={onSubmit}>
-          <Input
-            label="Palavra-chave"
-            placeholder="mercado, uber, ifood..."
-            value={form.keyword}
-            onChange={(value) => onChange({ ...form, keyword: value })}
-            required
-          />
-          <Select
-            label="Categoria"
-            value={form.categoryId}
-            onChange={(value) => onChange({ ...form, categoryId: value })}
-            required
-          >
-            <option value="">Selecione</option>
-            {categories.map((category) => (
-              <option key={category.id} value={category.id}>
-                {category.name}
-              </option>
-            ))}
-          </Select>
-          <div className="grid grid-cols-2 gap-3">
-            <Select
-              label="Tipo"
-              value={form.transactionType ?? ''}
-              onChange={(value) =>
-                onChange({ ...form, transactionType: value ? (value as TransactionType) : null })
-              }
-            >
-              <option value="">Ambos</option>
-              <option value="Expense">Despesa</option>
-              <option value="Income">Receita</option>
-            </Select>
-            <Input
-              label="Prioridade"
-              type="number"
-              min="0"
-              value={String(form.priority)}
-              onChange={(value) => onChange({ ...form, priority: Number(value) })}
-            />
-          </div>
-          <label className="flex items-center gap-2 text-sm font-medium text-slate-700">
-            <input
-              checked={form.isActive}
-              className="h-4 w-4 rounded border-slate-300"
-              type="checkbox"
-              onChange={(event) => onChange({ ...form, isActive: event.target.checked })}
-            />
-            Ativa
-          </label>
-          <SubmitButton
-            disabled={categories.length === 0}
-            isSaving={isSaving}
-            text="Salvar regra"
-          />
-        </form>
-        <div className="overflow-hidden rounded-md border border-slate-200">
-          {rules.length === 0 ? (
-            <p className="p-3 text-sm text-slate-500">Nenhuma regra cadastrada.</p>
-          ) : (
-            <table className="min-w-full divide-y divide-slate-100 text-sm">
-              <thead className="bg-slate-50 text-left text-xs uppercase text-slate-500">
-                <tr>
-                  <th className="px-3 py-2">Palavra</th>
-                  <th className="px-3 py-2">Categoria</th>
-                  <th className="px-3 py-2">Tipo</th>
-                  <th className="px-3 py-2">Prior.</th>
-                  <th className="px-3 py-2" />
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100">
-                {rules.map((rule) => (
-                  <tr key={rule.id}>
-                    <td className="px-3 py-2 font-medium">{rule.keyword}</td>
-                    <td className="px-3 py-2">{rule.categoryName || rule.categoryId}</td>
-                    <td className="px-3 py-2">{rule.transactionType ?? 'Ambos'}</td>
-                    <td className="px-3 py-2">{rule.priority}</td>
-                    <td className="px-3 py-2 text-right">
-                      <IconButton danger title="Excluir regra" onClick={() => onDelete(rule)}>
-                        <Trash2 size={16} />
-                      </IconButton>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          )}
-        </div>
-      </div>
-    </div>
-  )
-}
-
-function ImportPanel({
-  accounts,
-  cardStatementAccountId,
-  cardStatementContent,
-  cardStatementContentBase64,
-  cardStatementDueDate,
-  cardStatementFileName,
-  cardStatementIsPaid,
-  cardStatementPaymentDate,
-  categories,
-  csvDefaultAccountId,
-  csvDefaultCategoryId,
-  excelFileName,
-  excelReady,
-  excelWorksheetName,
-  fileName,
-  history,
-  importMode,
-  isImporting,
-  onCardStatementAccountIdChange,
-  onCardStatementContentChange,
-  onCardStatementDueDateChange,
-  onCardStatementFileNameChange,
-  onCardStatementIsPaidChange,
-  onCardStatementPaymentDateChange,
-  onCardStatementTextFileChange,
-  onCommit,
-  onContentChange,
-  onCsvDefaultAccountIdChange,
-  onCsvDefaultCategoryIdChange,
-  onExcelFileChange,
-  onExcelWorksheetNameChange,
-  onFileNameChange,
-  onModeChange,
-  onPreview,
-  preview,
-  value,
-}: {
-  accounts: Account[]
-  cardStatementAccountId: string
-  cardStatementContent: string
-  cardStatementContentBase64: string | null
-  cardStatementDueDate: string
-  cardStatementFileName: string
-  cardStatementIsPaid: boolean
-  cardStatementPaymentDate: string
-  categories: Category[]
-  csvDefaultAccountId: string
-  csvDefaultCategoryId: string
-  excelFileName: string
-  excelReady: boolean
-  excelWorksheetName: string
-  fileName: string
-  history: ImportBatch[]
-  importMode: ImportMode
-  isImporting: boolean
-  onCardStatementAccountIdChange: (value: string) => void
-  onCardStatementContentChange: (value: string) => void
-  onCardStatementDueDateChange: (value: string) => void
-  onCardStatementFileNameChange: (value: string) => void
-  onCardStatementIsPaidChange: (value: boolean) => void
-  onCardStatementPaymentDateChange: (value: string) => void
-  onCardStatementTextFileChange: (file: File | null) => void
-  onCommit: () => void
-  onContentChange: (value: string) => void
-  onCsvDefaultAccountIdChange: (value: string) => void
-  onCsvDefaultCategoryIdChange: (value: string) => void
-  onExcelFileChange: (file: File | null) => void
-  onExcelWorksheetNameChange: (value: string) => void
-  onFileNameChange: (value: string) => void
-  onModeChange: (mode: ImportMode) => void
-  onPreview: () => void
-  preview: CsvImportPreview | null
-  value: string
-}) {
-  const accountById = new Map(accounts.map((account) => [account.id, account.name]))
-  const categoryById = new Map(categories.map((category) => [category.id, category.name]))
-  const creditCardAccounts = accounts.filter((account) => account.type === 'CreditCard')
-  const expenseCategories = categories.filter((category) => category.type === 'Expense' || category.type === 'Both')
-  const canCommit = Boolean(preview && preview.validRows > 0)
-  const canPreview =
-    importMode === 'csv'
-      ? Boolean(value.trim() && csvDefaultAccountId)
-        : importMode === 'excel'
-          ? excelReady
-          : Boolean((cardStatementContent.trim() || cardStatementContentBase64) && cardStatementAccountId && cardStatementDueDate)
-
-  return (
-    <div className="rounded-md border border-slate-200 bg-white p-4 shadow-sm">
-      <div className="mb-4 flex items-center gap-2">
-        <FileText className="text-teal-700" size={18} />
-        <h2 className="font-semibold">Importacao</h2>
-      </div>
-      <div className="grid gap-4 xl:grid-cols-[1fr_320px]">
-        <div className="space-y-3">
-          <div className="inline-flex rounded-md border border-slate-300 bg-white p-1 text-sm">
-            <button
-              className={`rounded px-3 py-1.5 font-medium ${importMode === 'csv' ? 'bg-slate-950 text-white' : 'text-slate-600 hover:bg-slate-100'}`}
-              type="button"
-              onClick={() => onModeChange('csv')}
-            >
-              CSV
-            </button>
-            <button
-              className={`rounded px-3 py-1.5 font-medium ${importMode === 'excel' ? 'bg-slate-950 text-white' : 'text-slate-600 hover:bg-slate-100'}`}
-              type="button"
-              onClick={() => onModeChange('excel')}
-            >
-              Excel
-            </button>
-            <button
-              className={`rounded px-3 py-1.5 font-medium ${importMode === 'card' ? 'bg-slate-950 text-white' : 'text-slate-600 hover:bg-slate-100'}`}
-              type="button"
-              onClick={() => onModeChange('card')}
-            >
-              Fatura/PDF
-            </button>
-          </div>
-          {importMode === 'csv' ? (
-            <>
-              <Input label="Nome do arquivo" value={fileName} onChange={onFileNameChange} />
-              <div className="grid gap-3 sm:grid-cols-2">
-                <Select label="Conta padrao" value={csvDefaultAccountId} onChange={onCsvDefaultAccountIdChange} required>
-                  <option value="">Selecione</option>
-                  {accounts.map((account) => (
-                    <option key={account.id} value={account.id}>{account.name}</option>
-                  ))}
-                </Select>
-                <Select label="Categoria padrao" value={csvDefaultCategoryId} onChange={onCsvDefaultCategoryIdChange}>
-                  <option value="">Usar regras</option>
-                  {expenseCategories.map((category) => (
-                    <option key={category.id} value={category.id}>{category.name}</option>
-                  ))}
-                </Select>
-              </div>
-              <TextArea
-                label="CSV"
-                onChange={onContentChange}
-                placeholder="date,title,amount"
-                value={value}
+            {tab === 'settings' && (
+              <Settings
+                accounts={accounts}
+                categories={categories}
+                keywordRules={keywordRules}
+                recurringRules={recurringRules}
+                onChanged={loadData}
               />
-            </>
-          ) : importMode === 'excel' ? (
-            <>
-              <label className="block text-sm">
-                <span className="mb-1 block font-medium text-slate-700">Arquivo Excel</span>
-                <input
-                  accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
-                  className="w-full rounded-md border border-slate-300 px-3 py-2"
-                  type="file"
-                  onChange={(event) => onExcelFileChange(event.target.files?.[0] ?? null)}
-                />
-              </label>
-              <Input label="Nome do arquivo" value={excelFileName} onChange={() => undefined} readOnly />
-              <Input
-                label="Aba"
-                placeholder="Opcional"
-                value={excelWorksheetName}
-                onChange={onExcelWorksheetNameChange}
-              />
-            </>
-          ) : (
-            <>
-              <label className="block text-sm">
-                <span className="mb-1 block font-medium text-slate-700">Arquivo da fatura</span>
-                <input
-                  accept=".pdf,.txt,.csv,application/pdf,text/plain,text/csv"
-                  className="w-full rounded-md border border-slate-300 px-3 py-2"
-                  type="file"
-                  onChange={(event) => onCardStatementTextFileChange(event.target.files?.[0] ?? null)}
-                />
-              </label>
-              {cardStatementContentBase64 && (
-                <p className="text-xs text-slate-500">PDF carregado. O texto sera extraido pela API no preview/importacao.</p>
-              )}
-              <Input label="Nome do arquivo" value={cardStatementFileName} onChange={onCardStatementFileNameChange} />
-              <div className="grid gap-3 sm:grid-cols-2">
-                <Select label="Conta do cartao" value={cardStatementAccountId} onChange={onCardStatementAccountIdChange} required>
-                  <option value="">Selecione</option>
-                  {(creditCardAccounts.length ? creditCardAccounts : accounts).map((account) => (
-                    <option key={account.id} value={account.id}>{account.name}</option>
-                  ))}
-                </Select>
-                <Input label="Vencimento" type="date" value={cardStatementDueDate} onChange={onCardStatementDueDateChange} required />
-              </div>
-              <label className="flex items-center gap-2 text-sm font-medium text-slate-700">
-                <input
-                  checked={cardStatementIsPaid}
-                  className="h-4 w-4 rounded border-slate-300"
-                  type="checkbox"
-                  onChange={(event) => onCardStatementIsPaidChange(event.target.checked)}
-                />
-                Fatura paga
-              </label>
-              {cardStatementIsPaid && (
-                <Input
-                  label="Data de pagamento"
-                  type="date"
-                  value={cardStatementPaymentDate}
-                  onChange={onCardStatementPaymentDateChange}
-                  required
-                />
-              )}
-              <TextArea
-                label="Texto da fatura"
-                onChange={onCardStatementContentChange}
-                placeholder="Cole aqui o texto extraido do PDF. Exemplo: 01/06 Mercado Central R$ 120,50"
-                value={cardStatementContent}
-              />
-            </>
-          )}
-          <div className="flex flex-wrap gap-2">
-            <button
-              className="rounded-md border border-slate-300 px-3 py-2 text-sm font-medium hover:bg-slate-100 disabled:cursor-not-allowed disabled:bg-slate-100"
-              disabled={isImporting || !canPreview}
-              type="button"
-              onClick={onPreview}
-            >
-              Preview
-            </button>
-            <button
-              className="rounded-md bg-teal-700 px-3 py-2 text-sm font-semibold text-white hover:bg-teal-800 disabled:cursor-not-allowed disabled:bg-slate-400"
-              disabled={isImporting || !canCommit}
-              type="button"
-              onClick={onCommit}
-            >
-              Importar validos
-            </button>
-          </div>
-          {preview && (
-            <div className="rounded-md border border-slate-200">
-              <div className="border-b border-slate-200 px-3 py-2 text-sm text-slate-600">
-                {preview.validRows} validas, {preview.invalidRows} invalidas de {preview.totalRows}
-              </div>
-              <div className="max-h-72 overflow-auto">
-                <table className="min-w-full divide-y divide-slate-100 text-xs">
-                  <tbody className="divide-y divide-slate-100">
-                    {preview.rows.map((row) => (
-                      <tr key={row.rowNumber}>
-                        <td className="whitespace-nowrap px-3 py-2">Linha {row.rowNumber}</td>
-                        <td className="px-3 py-2">{row.description || '-'}</td>
-                        <td className="whitespace-nowrap px-3 py-2">{row.amount ? currency.format(row.amount) : '-'}</td>
-                        <td className="px-3 py-2">{row.accountId ? accountById.get(row.accountId) ?? row.accountId : '-'}</td>
-                        <td className="px-3 py-2">{row.categoryId ? categoryById.get(row.categoryId) ?? row.categoryId : '-'}</td>
-                        <td className={`px-3 py-2 ${row.errors.length ? 'text-red-700' : 'text-emerald-700'}`}>
-                          {row.errors.length ? row.errors.join(' ') : 'OK'}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            </div>
-          )}
-        </div>
-        <div>
-          <h3 className="mb-2 text-sm font-semibold">Historico</h3>
-          {history.length === 0 ? (
-            <p className="text-sm text-slate-500">Nenhuma importacao realizada.</p>
-          ) : (
-            <div className="space-y-2">
-              {history.map((batch) => (
-                <div key={batch.id} className="rounded-md border border-slate-100 px-3 py-2 text-sm">
-                  <p className="font-medium">{batch.fileName}</p>
-                  <p className="text-xs text-slate-500">
-                    {batch.status} - {batch.successRows} sucesso, {batch.failedRows} falha
-                  </p>
-                </div>
-              ))}
-            </div>
-          )}
-        </div>
-      </div>
-    </div>
-  )
-}
+            )}
+          </>
+        )}
+      </main>
 
-function SimpleList<T extends { id: string; name: string }>({
-  emptyText,
-  items,
-  onDelete,
-  onEdit,
-  renderMeta,
-  title,
-}: {
-  emptyText: string
-  items: T[]
-  onDelete: (item: T) => void
-  onEdit: (item: T) => void
-  renderMeta: (item: T) => string
-  title: string
-}) {
-  return (
-    <div className="rounded-md border border-slate-200 bg-white p-4 shadow-sm">
-      <h2 className="mb-3 font-semibold">{title}</h2>
-      {items.length === 0 ? (
-        <p className="text-sm text-slate-500">{emptyText}</p>
-      ) : (
-        <div className="space-y-2">
-          {items.map((item) => (
-            <div key={item.id} className="flex items-center justify-between gap-3 rounded-md border border-slate-100 px-3 py-2">
-              <div>
-                <p className="text-sm font-medium">{item.name}</p>
-                <p className="text-xs text-slate-500">{renderMeta(item)}</p>
-              </div>
-              <ActionButtons
-                compact
-                onDelete={() => onDelete(item)}
-                onEdit={() => onEdit(item)}
-              />
-            </div>
-          ))}
-        </div>
+      {dialogDraft && (
+        <TransactionDialog
+          accounts={accounts}
+          categories={categories}
+          initial={dialogDraft}
+          isEditing={Boolean(editingId)}
+          isSaving={isSaving}
+          onClose={() => {
+            setDialogDraft(null)
+            setEditingId(null)
+          }}
+          onSubmit={saveTransaction}
+        />
       )}
     </div>
   )
 }
-
-function AccountForm({
-  form,
-  isEditing,
-  isSaving,
-  onCancel,
-  onChange,
-  onSubmit,
-}: {
-  form: CreateAccountRequest
-  isEditing: boolean
-  isSaving: boolean
-  onCancel: () => void
-  onChange: (form: CreateAccountRequest) => void
-  onSubmit: (event: React.FormEvent<HTMLFormElement>) => void
-}) {
-  return (
-    <FormShell icon={<Wallet size={18} />} isEditing={isEditing} onCancel={onCancel} title={isEditing ? 'Editar conta' : 'Nova conta'}>
-      <form className="space-y-3" onSubmit={onSubmit}>
-        <Input label="Nome" value={form.name} onChange={(value) => onChange({ ...form, name: value })} placeholder="Nubank, carteira..." required />
-        <div className="grid grid-cols-2 gap-3">
-          <Select label="Tipo" value={form.type} onChange={(value) => onChange({ ...form, type: value as AccountType })}>
-            <option value="BankAccount">Banco</option>
-            <option value="CreditCard">Cartao</option>
-            <option value="Cash">Dinheiro</option>
-            <option value="Investment">Investimento</option>
-          </Select>
-          <Input label="Saldo inicial" type="number" step="0.01" value={String(form.initialBalance)} onChange={(value) => onChange({ ...form, initialBalance: Number(value) })} />
-        </div>
-        <SubmitButton isSaving={isSaving} text={isEditing ? 'Salvar conta' : 'Criar conta'} />
-      </form>
-    </FormShell>
-  )
-}
-
-function CategoryForm({
-  form,
-  isEditing,
-  isSaving,
-  onCancel,
-  onChange,
-  onSubmit,
-}: {
-  form: CreateCategoryRequest
-  isEditing: boolean
-  isSaving: boolean
-  onCancel: () => void
-  onChange: (form: CreateCategoryRequest) => void
-  onSubmit: (event: React.FormEvent<HTMLFormElement>) => void
-}) {
-  return (
-    <FormShell icon={<Plus size={18} />} isEditing={isEditing} onCancel={onCancel} title={isEditing ? 'Editar categoria' : 'Nova categoria'}>
-      <form className="space-y-3" onSubmit={onSubmit}>
-        <Input label="Nome" value={form.name} onChange={(value) => onChange({ ...form, name: value })} placeholder="Mercado, salario..." required />
-        <Select label="Tipo" value={form.type} onChange={(value) => onChange({ ...form, type: value as CategoryType })}>
-          <option value="Expense">Despesa</option>
-          <option value="Income">Receita</option>
-          <option value="Both">Ambos</option>
-        </Select>
-        <SubmitButton isSaving={isSaving} text={isEditing ? 'Salvar categoria' : 'Criar categoria'} />
-      </form>
-    </FormShell>
-  )
-}
-
-function InstallmentForm({
-  accounts,
-  categories,
-  form,
-  hasBaseData,
-  isSaving,
-  onChange,
-  onSubmit,
-}: {
-  accounts: Account[]
-  categories: Category[]
-  form: CreateInstallmentPurchaseRequest
-  hasBaseData: boolean
-  isSaving: boolean
-  onChange: (form: CreateInstallmentPurchaseRequest) => void
-  onSubmit: (event: React.FormEvent<HTMLFormElement>) => void
-}) {
-  return (
-    <FormShell icon={<CalendarDays size={18} />} isEditing={false} onCancel={() => undefined} title="Compra parcelada">
-      <form className="space-y-3" onSubmit={onSubmit}>
-        <Input label="Descricao" value={form.description} onChange={(value) => onChange({ ...form, description: value })} placeholder="Notebook, viagem..." required />
-        <div className="grid grid-cols-2 gap-3">
-          <Input label="Valor total" type="number" min="0.01" step="0.01" value={form.totalAmount ? String(form.totalAmount) : ''} onChange={(value) => onChange({ ...form, totalAmount: Number(value) })} required />
-          <Input label="Parcelas" type="number" min="2" value={String(form.totalInstallments)} onChange={(value) => onChange({ ...form, totalInstallments: Number(value) })} required />
-        </div>
-        <div className="grid grid-cols-2 gap-3">
-          <Input label="Primeira parcela" type="date" value={form.startDate} onChange={(value) => onChange({ ...form, startDate: value })} required />
-          <Input label="Dia venc." type="number" min="1" max="31" value={form.dueDay ? String(form.dueDay) : ''} onChange={(value) => onChange({ ...form, dueDay: value ? Number(value) : null })} />
-        </div>
-        <Select label="Conta" value={form.accountId} onChange={(value) => onChange({ ...form, accountId: value })} required>
-          <option value="">Selecione</option>
-          {accounts.map((account) => (
-            <option key={account.id} value={account.id}>{account.name}</option>
-          ))}
-        </Select>
-        <Select label="Categoria" value={form.categoryId} onChange={(value) => onChange({ ...form, categoryId: value })} required>
-          <option value="">Selecione</option>
-          {categories.map((category) => (
-            <option key={category.id} value={category.id}>{category.name}</option>
-          ))}
-        </Select>
-        <SubmitButton disabled={!hasBaseData} isSaving={isSaving} text="Gerar parcelas" />
-      </form>
-    </FormShell>
-  )
-}
-
-function RecurringForm({
-  accounts,
-  categories,
-  form,
-  hasBaseData,
-  isSaving,
-  onChange,
-  onGenerate,
-  onSubmit,
-  rules,
-}: {
-  accounts: Account[]
-  categories: Category[]
-  form: CreateRecurringRuleRequest
-  hasBaseData: boolean
-  isSaving: boolean
-  onChange: (form: CreateRecurringRuleRequest) => void
-  onGenerate: () => void
-  onSubmit: (event: React.FormEvent<HTMLFormElement>) => void
-  rules: RecurringRule[]
-}) {
-  return (
-    <FormShell icon={<RefreshCcw size={18} />} isEditing={false} onCancel={() => undefined} title="Gasto recorrente">
-      <form className="space-y-3" onSubmit={onSubmit}>
-        <Input label="Descricao" value={form.description} onChange={(value) => onChange({ ...form, description: value })} placeholder="Aluguel, assinatura..." required />
-        <div className="grid grid-cols-2 gap-3">
-          <Input label="Valor" type="number" min="0.01" step="0.01" value={form.amount ? String(form.amount) : ''} onChange={(value) => onChange({ ...form, amount: Number(value) })} required />
-          <Select label="Frequencia" value={form.frequency} onChange={(value) => onChange({ ...form, frequency: value as RecurringFrequency })}>
-            <option value="Monthly">Mensal</option>
-            <option value="Weekly">Semanal</option>
-            <option value="Yearly">Anual</option>
-          </Select>
-        </div>
-        <div className="grid grid-cols-2 gap-3">
-          <Input label="Inicio" type="date" value={form.startDate} onChange={(value) => onChange({ ...form, startDate: value })} required />
-          <Input label="Dia" type="number" min="1" max="31" value={String(form.dayOfMonth)} onChange={(value) => onChange({ ...form, dayOfMonth: Number(value) })} required />
-        </div>
-        <Input label="Fim opcional" type="date" value={form.endDate ?? ''} onChange={(value) => onChange({ ...form, endDate: value || null })} />
-        <Select label="Conta" value={form.accountId} onChange={(value) => onChange({ ...form, accountId: value })} required>
-          <option value="">Selecione</option>
-          {accounts.map((account) => (
-            <option key={account.id} value={account.id}>{account.name}</option>
-          ))}
-        </Select>
-        <Select label="Categoria" value={form.categoryId} onChange={(value) => onChange({ ...form, categoryId: value })} required>
-          <option value="">Selecione</option>
-          {categories.map((category) => (
-            <option key={category.id} value={category.id}>{category.name}</option>
-          ))}
-        </Select>
-        <SubmitButton disabled={!hasBaseData} isSaving={isSaving} text="Salvar recorrencia" />
-      </form>
-      <div className="mt-4 border-t border-slate-100 pt-3">
-        <button
-          className="mb-3 w-full rounded-md border border-slate-300 px-3 py-2 text-sm font-medium hover:bg-slate-100"
-          type="button"
-          onClick={onGenerate}
-        >
-          Gerar proximos 3 meses
-        </button>
-        {rules.length > 0 && (
-          <div className="space-y-2">
-            {rules.slice(0, 4).map((rule) => (
-              <div key={rule.id} className="rounded-md bg-slate-50 px-3 py-2 text-sm">
-                <p className="font-medium">{rule.description}</p>
-                <p className="text-xs text-slate-500">
-                  {currency.format(rule.amount)} - {rule.frequency}
-                </p>
-              </div>
-            ))}
-          </div>
-        )}
-      </div>
-    </FormShell>
-  )
-}
-
-function TransactionForm({
-  accounts,
-  categories,
-  form,
-  hasBaseData,
-  isEditing,
-  isSaving,
-  onCancel,
-  onChange,
-  onSubmit,
-}: {
-  accounts: Account[]
-  categories: Category[]
-  form: CreateTransactionRequest
-  hasBaseData: boolean
-  isEditing: boolean
-  isSaving: boolean
-  onCancel: () => void
-  onChange: (form: CreateTransactionRequest) => void
-  onSubmit: (event: React.FormEvent<HTMLFormElement>) => void
-}) {
-  return (
-    <FormShell icon={<Plus size={18} />} isEditing={isEditing} onCancel={onCancel} title={isEditing ? 'Editar lancamento' : 'Novo lancamento'}>
-      {!hasBaseData && (
-        <div className="mb-4 rounded-md bg-amber-50 p-3 text-sm text-amber-800">
-          Cadastre ao menos uma conta e uma categoria antes de lancar transacoes.
-        </div>
-      )}
-      <form className="space-y-3" onSubmit={onSubmit}>
-        <Select label="Tipo" value={form.type} onChange={(value) => onChange({ ...form, type: value as TransactionType, categoryId: '' })}>
-          <option value="Expense">Despesa</option>
-          <option value="Income">Receita</option>
-        </Select>
-        <Input label="Descricao" value={form.description} onChange={(value) => onChange({ ...form, description: value })} placeholder="Mercado, salario..." required />
-        <div className="grid grid-cols-2 gap-3">
-          <Input label="Valor" type="number" min="0.01" step="0.01" value={form.amount ? String(form.amount) : ''} onChange={(value) => onChange({ ...form, amount: Number(value) })} required />
-          <Input label="Data" type="date" value={form.date} onChange={(value) => onChange({ ...form, date: value })} required />
-        </div>
-        <Select label="Conta" value={form.accountId} onChange={(value) => onChange({ ...form, accountId: value })} required>
-          <option value="">Selecione</option>
-          {accounts.map((account) => (
-            <option key={account.id} value={account.id}>{account.name}</option>
-          ))}
-        </Select>
-        <Select label="Categoria" value={form.categoryId} onChange={(value) => onChange({ ...form, categoryId: value })} required>
-          <option value="">Selecione</option>
-          {categories.map((category) => (
-            <option key={category.id} value={category.id}>{category.name}</option>
-          ))}
-        </Select>
-        <div className="grid grid-cols-2 gap-3">
-          <Input label="Vencimento" type="date" value={form.dueDate ?? ''} onChange={(value) => onChange({ ...form, dueDate: value })} />
-          <label className="flex items-end gap-2 pb-2 text-sm font-medium text-slate-700">
-            <input
-              checked={form.isPaid}
-              className="h-4 w-4 rounded border-slate-300"
-              type="checkbox"
-              onChange={(event) => onChange({ ...form, isPaid: event.target.checked, paymentDate: event.target.checked ? form.date : '' })}
-            />
-            Pago
-          </label>
-        </div>
-        {form.isPaid && (
-          <Input label="Data de pagamento" type="date" value={form.paymentDate ?? ''} onChange={(value) => onChange({ ...form, paymentDate: value })} required />
-        )}
-        <SubmitButton disabled={!hasBaseData} isSaving={isSaving} text={isEditing ? 'Salvar alteracoes' : 'Salvar lancamento'} />
-      </form>
-    </FormShell>
-  )
-}
-
-function FormShell({
-  children,
-  icon,
-  isEditing,
-  onCancel,
-  title,
-}: {
-  children: React.ReactNode
-  icon: React.ReactNode
-  isEditing: boolean
-  onCancel: () => void
-  title: string
-}) {
-  return (
-    <div className="rounded-md border border-slate-200 bg-white p-4 shadow-sm">
-      <div className="mb-4 flex items-center justify-between">
-        <h2 className="text-lg font-semibold">{title}</h2>
-        {isEditing ? (
-          <button className="rounded-md p-1 text-slate-500 hover:bg-slate-100" type="button" onClick={onCancel} title="Cancelar edicao">
-            <X size={18} />
-          </button>
-        ) : (
-          <span className="text-teal-700">{icon}</span>
-        )}
-      </div>
-      {children}
-    </div>
-  )
-}
-
-function Input({
-  label,
-  onChange,
-  value,
-  ...props
-}: Omit<React.InputHTMLAttributes<HTMLInputElement>, 'onChange' | 'value'> & {
-  label: string
-  onChange: (value: string) => void
-  value: string
-}) {
-  return (
-    <label className="block text-sm">
-      <span className="mb-1 block font-medium text-slate-700">{label}</span>
-      <input
-        {...props}
-        className="w-full rounded-md border border-slate-300 px-3 py-2"
-        value={value}
-        onChange={(event) => onChange(event.target.value)}
-      />
-    </label>
-  )
-}
-
-function TextArea({
-  label,
-  onChange,
-  value,
-  ...props
-}: Omit<React.TextareaHTMLAttributes<HTMLTextAreaElement>, 'onChange' | 'value'> & {
-  label: string
-  onChange: (value: string) => void
-  value: string
-}) {
-  return (
-    <label className="block text-sm">
-      <span className="mb-1 block font-medium text-slate-700">{label}</span>
-      <textarea
-        {...props}
-        className="min-h-36 w-full rounded-md border border-slate-300 px-3 py-2 font-mono text-xs"
-        value={value}
-        onChange={(event) => onChange(event.target.value)}
-      />
-    </label>
-  )
-}
-
-function Select({
-  children,
-  label,
-  onChange,
-  value,
-  ...props
-}: Omit<React.SelectHTMLAttributes<HTMLSelectElement>, 'onChange' | 'value'> & {
-  label: string
-  onChange: (value: string) => void
-  value: string
-}) {
-  return (
-    <label className="block text-sm">
-      <span className="mb-1 block font-medium text-slate-700">{label}</span>
-      <select
-        {...props}
-        className="w-full rounded-md border border-slate-300 bg-white px-3 py-2"
-        value={value}
-        onChange={(event) => onChange(event.target.value)}
-      >
-        {children}
-      </select>
-    </label>
-  )
-}
-
-function SubmitButton({
-  disabled,
-  isSaving,
-  text,
-}: {
-  disabled?: boolean
-  isSaving: boolean
-  text: string
-}) {
-  return (
-    <button
-      className="w-full rounded-md bg-teal-700 px-4 py-2.5 text-sm font-semibold text-white hover:bg-teal-800 disabled:cursor-not-allowed disabled:bg-slate-400"
-      disabled={disabled || isSaving}
-      type="submit"
-    >
-      {isSaving ? 'Salvando...' : text}
-    </button>
-  )
-}
-
-function ActionButtons({
-  compact,
-  onDelete,
-  onEdit,
-  onToggle,
-  toggleTitle,
-}: {
-  compact?: boolean
-  onDelete: () => void
-  onEdit: () => void
-  onToggle?: () => void
-  toggleTitle?: string
-}) {
-  return (
-    <div className="flex justify-end gap-1">
-      {onToggle && (
-        <IconButton title={toggleTitle ?? 'Alternar status'} onClick={onToggle}>
-          <CheckCircle2 size={compact ? 15 : 16} />
-        </IconButton>
-      )}
-      <IconButton title="Editar" onClick={onEdit}>
-        <Pencil size={compact ? 15 : 16} />
-      </IconButton>
-      <IconButton danger title="Excluir" onClick={onDelete}>
-        <Trash2 size={compact ? 15 : 16} />
-      </IconButton>
-    </div>
-  )
-}
-
-function IconButton({
-  children,
-  danger,
-  onClick,
-  title,
-}: {
-  children: React.ReactNode
-  danger?: boolean
-  onClick: () => void
-  title: string
-}) {
-  return (
-    <button
-      className={`rounded-md p-1.5 text-slate-500 ${
-        danger
-          ? 'hover:bg-red-50 hover:text-red-700'
-          : 'hover:bg-slate-100 hover:text-slate-900'
-      }`}
-      type="button"
-      onClick={onClick}
-      title={title}
-    >
-      {children}
-    </button>
-  )
-}
-
-export default App

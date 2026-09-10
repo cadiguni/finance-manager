@@ -182,7 +182,7 @@ public class ImportServiceExcelTests
         Assert.Equal(1, preview.ValidRows);
         Assert.Equal(fixture.Category.Id, preview.Rows[0].CategoryId);
         Assert.Equal(new DateOnly(2026, 6, 1), preview.Rows[0].Date);
-        Assert.Contains("Category not found.", preview.Rows[1].Errors);
+        Assert.Contains(preview.Rows[1].Errors, error => error.Contains("Sem categoria"));
     }
 
     [Fact]
@@ -219,6 +219,110 @@ public class ImportServiceExcelTests
         Assert.Equal("Mercado Central", fixture.TransactionRepository.Transactions[0].Description);
         Assert.Equal(120.50m, fixture.TransactionRepository.Transactions[0].Amount);
         Assert.True(fixture.TransactionRepository.Transactions[0].IsPaid);
+    }
+
+    [Fact]
+    public async Task PreviewCsvAsync_WhenFileUsesSemicolonAndPortugueseHeaders_ParsesRows()
+    {
+        var fixture = TestFixture.Create();
+        var content =
+            """
+            data;descricao;valor;tipo
+            01/06/2026;Mercado Central;"1.120,50";Despesa
+            02/06/2026;Posto de gasolina;89,90;despesa
+            """;
+
+        var preview = await fixture.Service.PreviewCsvAsync(
+            fixture.UserId,
+            new CsvPreviewRequest("extrato.csv", content, fixture.Account.Id, fixture.Category.Id),
+            CancellationToken.None);
+
+        Assert.Equal(2, preview.TotalRows);
+        Assert.Equal(2, preview.ValidRows);
+        Assert.Equal(1120.50m, preview.Rows[0].Amount);
+        Assert.Equal(new DateOnly(2026, 6, 1), preview.Rows[0].Date);
+        Assert.Equal(TransactionType.Expense, preview.Rows[0].Type);
+        Assert.Equal(89.90m, preview.Rows[1].Amount);
+    }
+
+    [Fact]
+    public async Task PreviewCsvAsync_WhenAmountModeIsBankStatement_NegativeAmountBecomesExpense()
+    {
+        var fixture = TestFixture.Create();
+        var content =
+            """
+            date,description,amount
+            2026-06-01,Mercado,"-120,50"
+            """;
+
+        var bankPreview = await fixture.Service.PreviewCsvAsync(
+            fixture.UserId,
+            new CsvPreviewRequest(
+                "extrato.csv",
+                content,
+                fixture.Account.Id,
+                fixture.Category.Id,
+                ImportAmountMode.BankStatement),
+            CancellationToken.None);
+
+        Assert.Equal(TransactionType.Expense, bankPreview.Rows[0].Type);
+        Assert.Equal(120.50m, bankPreview.Rows[0].Amount);
+        Assert.Empty(bankPreview.Rows[0].Errors);
+
+        var cardPreview = await fixture.Service.PreviewCsvAsync(
+            fixture.UserId,
+            new CsvPreviewRequest("fatura.csv", content, fixture.Account.Id, fixture.Category.Id),
+            CancellationToken.None);
+
+        Assert.Equal(TransactionType.Income, cardPreview.Rows[0].Type);
+    }
+
+    [Fact]
+    public async Task PreviewCsvAsync_WhenRowIsPaidWithoutPaymentDate_FallsBackToTransactionDate()
+    {
+        var fixture = TestFixture.Create();
+        var content =
+            """
+            data,descricao,valor,pago
+            2026-06-01,Mercado,120.50,sim
+            """;
+
+        var preview = await fixture.Service.PreviewCsvAsync(
+            fixture.UserId,
+            new CsvPreviewRequest("extrato.csv", content, fixture.Account.Id, fixture.Category.Id),
+            CancellationToken.None);
+
+        Assert.Empty(preview.Rows[0].Errors);
+        Assert.True(preview.Rows[0].IsPaid);
+        Assert.Equal(new DateOnly(2026, 6, 1), preview.Rows[0].PaymentDate);
+    }
+
+    [Fact]
+    public async Task PreviewExcelAsync_WhenSheetHasNoAccountOrCategoryColumns_UsesSelectedDefaults()
+    {
+        var fixture = TestFixture.Create();
+        var content = CreateWorkbookBase64(
+            new[]
+            {
+                new[] { "descricao", "valor", "data" },
+                new[] { "Mercado", "120,50", "01/06/2026" }
+            });
+
+        var preview = await fixture.Service.PreviewExcelAsync(
+            fixture.UserId,
+            new ExcelPreviewRequest(
+                "planilha.xlsx",
+                content,
+                null,
+                fixture.Account.Id,
+                fixture.Category.Id),
+            CancellationToken.None);
+
+        Assert.Equal(1, preview.ValidRows);
+        Assert.Empty(preview.Rows[0].Errors);
+        Assert.Equal(fixture.Account.Id, preview.Rows[0].AccountId);
+        Assert.Equal(fixture.Category.Id, preview.Rows[0].CategoryId);
+        Assert.Equal(120.50m, preview.Rows[0].Amount);
     }
 
     private sealed record TestFixture(

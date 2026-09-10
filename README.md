@@ -128,17 +128,18 @@ VITE_API_BASE_URL=http://localhost:5244
 
 On shells that do not block PowerShell scripts, `npm run dev` also works.
 
-The first frontend screen includes:
+The frontend is organised in four tabs, with a month picker and a **Novo lançamento** button always
+available in the header:
 
-- monthly dashboard cards and charts;
-- transactions table;
-- transaction edit, delete and paid/pending actions;
-- visual transaction filters by date, type, account, category and status;
-- account creation form;
-- account listing, edit and delete actions;
-- category creation form;
-- category listing, edit and delete actions;
-- transaction creation form.
+- **Resumo**: monthly cards, income x expense chart, expenses by category and the next-months forecast;
+- **Lançamentos**: the month's transactions with filters by type, status, account and category, plus
+  edit, delete and paid/pending actions;
+- **Importar**: CSV, Excel and card statement, each with a file picker, the import defaults, a preview
+  showing what will be created and the import history;
+- **Cadastros**: accounts, categories, subscriptions and fixed bills, instalment purchases and the
+  keyword rules used to categorise imports automatically.
+
+Adding or editing a transaction happens in a dialog, so it is reachable from any tab.
 
 The application also includes demo seed data for the development user:
 
@@ -278,7 +279,22 @@ The monthly summary returns:
 - `PUT /api/category-keyword-rules/{id}`
 - `DELETE /api/category-keyword-rules/{id}`
 
-CSV requests send `fileName` and `content`. Excel requests send `fileName`, `contentBase64` and optional `worksheetName`.
+CSV requests send `fileName` and `content`. Excel requests send `fileName` and `contentBase64`.
+
+Both also accept the import defaults, used for any column the file does not have:
+
+- `defaultAccountId`
+- `defaultCategoryId`
+- `amountMode`
+
+`amountMode` decides how the sign of the amount is read when the file has no `type` column:
+
+- `CardStatement` (default): positive is an expense, negative is an income;
+- `BankStatement`: negative is an expense, positive is an income;
+- `AllExpense` / `AllIncome`: every row gets that type.
+
+The separator is detected per file, so `,`, `;` and tab all work, and `1.234,56`, `1,234.56`, `R$ 89,90`
+and `(120,50)` are all read correctly.
 
 Both formats use the same columns:
 
@@ -300,10 +316,12 @@ Credit card statement requests send:
 
 - `fileName`
 - `content`
+- `contentBase64` for PDF uploads
 - `accountId`
 - `dueDate`
 - `isPaid`
 - `paymentDate`
+- `defaultCategoryId`
 
 The current statement parser accepts pasted text, text files, or binary PDF content uploaded by the frontend. Each purchase line should follow this shape after text extraction:
 

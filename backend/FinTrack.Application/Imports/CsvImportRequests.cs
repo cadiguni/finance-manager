@@ -4,17 +4,31 @@ public sealed record CsvPreviewRequest(
     string FileName,
     string Content,
     Guid? DefaultAccountId = null,
-    Guid? DefaultCategoryId = null);
+    Guid? DefaultCategoryId = null,
+    ImportAmountMode AmountMode = ImportAmountMode.CardStatement);
 
 public sealed record CommitCsvImportRequest(
     string FileName,
     string Content,
     Guid? DefaultAccountId = null,
-    Guid? DefaultCategoryId = null);
+    Guid? DefaultCategoryId = null,
+    ImportAmountMode AmountMode = ImportAmountMode.CardStatement);
 
-public sealed record ExcelPreviewRequest(string FileName, string ContentBase64, string? WorksheetName);
+public sealed record ExcelPreviewRequest(
+    string FileName,
+    string ContentBase64,
+    string? WorksheetName,
+    Guid? DefaultAccountId = null,
+    Guid? DefaultCategoryId = null,
+    ImportAmountMode AmountMode = ImportAmountMode.CardStatement);
 
-public sealed record CommitExcelImportRequest(string FileName, string ContentBase64, string? WorksheetName);
+public sealed record CommitExcelImportRequest(
+    string FileName,
+    string ContentBase64,
+    string? WorksheetName,
+    Guid? DefaultAccountId = null,
+    Guid? DefaultCategoryId = null,
+    ImportAmountMode AmountMode = ImportAmountMode.CardStatement);
 
 public sealed record CardStatementPreviewRequest(
     string FileName,
@@ -23,7 +37,8 @@ public sealed record CardStatementPreviewRequest(
     Guid AccountId,
     DateOnly DueDate,
     bool IsPaid,
-    DateOnly? PaymentDate);
+    DateOnly? PaymentDate,
+    Guid? DefaultCategoryId = null);
 
 public sealed record CommitCardStatementImportRequest(
     string FileName,
@@ -32,4 +47,5 @@ public sealed record CommitCardStatementImportRequest(
     Guid AccountId,
     DateOnly DueDate,
     bool IsPaid,
-    DateOnly? PaymentDate);
+    DateOnly? PaymentDate,
+    Guid? DefaultCategoryId = null);

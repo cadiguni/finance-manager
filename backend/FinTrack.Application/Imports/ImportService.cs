@@ -16,6 +16,10 @@ namespace FinTrack.Application.Imports;
 
 public sealed class ImportService : IImportService
 {
+    private const char ByteOrderMark = (char)0xFEFF;
+
+    private static readonly string NonBreakingSpace = ((char)0x00A0).ToString();
+
     private static readonly string[] RequiredColumns =
     {
         "description",
@@ -66,8 +70,7 @@ public sealed class ImportService : IImportService
         var rows = await ParseAndValidateAsync(
             userId,
             ParseCsv(request.Content),
-            request.DefaultAccountId,
-            request.DefaultCategoryId,
+            new ImportDefaults(request.DefaultAccountId, request.DefaultCategoryId, request.AmountMode),
             cancellationToken);
         return BuildPreview(rows);
     }
@@ -80,15 +83,14 @@ public sealed class ImportService : IImportService
         var rows = await ParseAndValidateAsync(
             userId,
             ParseCsv(request.Content),
-            request.DefaultAccountId,
-            request.DefaultCategoryId,
+            new ImportDefaults(request.DefaultAccountId, request.DefaultCategoryId, request.AmountMode),
             cancellationToken);
         return await CommitRowsAsync(
             userId,
             rows,
             string.IsNullOrWhiteSpace(request.FileName) ? "import.csv" : request.FileName.Trim(),
             FileImportType.Csv,
-            "CSV import has no valid rows.",
+            "Nenhuma linha valida no CSV.",
             cancellationToken);
     }
 
@@ -100,8 +102,7 @@ public sealed class ImportService : IImportService
         var rows = await ParseAndValidateAsync(
             userId,
             ParseExcel(request.ContentBase64, request.WorksheetName),
-            null,
-            null,
+            new ImportDefaults(request.DefaultAccountId, request.DefaultCategoryId, request.AmountMode),
             cancellationToken);
 
         return BuildPreview(rows);
@@ -115,15 +116,14 @@ public sealed class ImportService : IImportService
         var rows = await ParseAndValidateAsync(
             userId,
             ParseExcel(request.ContentBase64, request.WorksheetName),
-            null,
-            null,
+            new ImportDefaults(request.DefaultAccountId, request.DefaultCategoryId, request.AmountMode),
             cancellationToken);
         return await CommitRowsAsync(
             userId,
             rows,
             string.IsNullOrWhiteSpace(request.FileName) ? "import.xlsx" : request.FileName.Trim(),
             FileImportType.Excel,
-            "Excel import has no valid rows.",
+            "Nenhuma linha valida na planilha.",
             cancellationToken);
     }
 
@@ -136,8 +136,7 @@ public sealed class ImportService : IImportService
         var rows = await ParseAndValidateAsync(
             userId,
             ParseCardStatement(content, request.AccountId, request.DueDate, request.IsPaid, request.PaymentDate),
-            null,
-            null,
+            new ImportDefaults(request.AccountId, request.DefaultCategoryId, ImportAmountMode.AllExpense),
             cancellationToken);
 
         return BuildPreview(rows);
@@ -152,8 +151,7 @@ public sealed class ImportService : IImportService
         var rows = await ParseAndValidateAsync(
             userId,
             ParseCardStatement(content, request.AccountId, request.DueDate, request.IsPaid, request.PaymentDate),
-            null,
-            null,
+            new ImportDefaults(request.AccountId, request.DefaultCategoryId, ImportAmountMode.AllExpense),
             cancellationToken);
 
         return await CommitRowsAsync(
@@ -161,7 +159,7 @@ public sealed class ImportService : IImportService
             rows,
             string.IsNullOrWhiteSpace(request.FileName) ? "card-statement.txt" : request.FileName.Trim(),
             FileImportType.Pdf,
-            "Card statement import has no valid rows.",
+            "Nenhuma linha de compra reconhecida na fatura.",
             cancellationToken);
     }
 
@@ -176,8 +174,7 @@ public sealed class ImportService : IImportService
     private async Task<IReadOnlyList<CsvImportRowPreviewDto>> ParseAndValidateAsync(
         Guid userId,
         List<List<string>> records,
-        Guid? defaultAccountId,
-        Guid? defaultCategoryId,
+        ImportDefaults defaults,
         CancellationToken cancellationToken)
     {
         if (records.Count == 0)
@@ -185,9 +182,15 @@ public sealed class ImportService : IImportService
             return Array.Empty<CsvImportRowPreviewDto>();
         }
 
-        var header = records[0]
-            .Select((name, index) => new { Name = name.Trim(), Index = index })
-            .ToDictionary(column => column.Name, column => column.Index, StringComparer.OrdinalIgnoreCase);
+        var header = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        for (var columnIndex = 0; columnIndex < records[0].Count; columnIndex++)
+        {
+            var name = StripBom(records[0][columnIndex]).Trim();
+            if (!string.IsNullOrEmpty(name))
+            {
+                header.TryAdd(name, columnIndex);
+            }
+        }
 
         var missingColumns = RequiredColumns
             .Where(column => !HasColumn(header, column))
@@ -198,33 +201,35 @@ public sealed class ImportService : IImportService
         {
             var values = records[index];
             var errors = new List<string>();
-            errors.AddRange(missingColumns.Select(column => $"Missing required column '{column}'."));
+            errors.AddRange(missingColumns.Select(column =>
+                $"Coluna obrigatoria ausente: '{ColumnLabel(column)}'."));
 
             var description = GetValue(values, header, "description").Trim();
             if (string.IsNullOrWhiteSpace(description))
             {
-                errors.Add("Description is required.");
+                errors.Add("Descricao e obrigatoria.");
             }
 
             var signedAmount = TryParseDecimal(GetValue(values, header, "amount"));
             if (signedAmount is null or 0)
             {
-                errors.Add("Amount must be different from zero.");
+                errors.Add("Valor deve ser diferente de zero.");
             }
 
             var typeValue = GetValue(values, header, "type");
-            var type = TryParseEnum<TransactionType>(typeValue);
+            var type = TryParseTransactionType(typeValue);
             if (type is null && string.IsNullOrWhiteSpace(typeValue) && signedAmount is not null)
             {
-                type = signedAmount < 0 ? TransactionType.Income : TransactionType.Expense;
+                type = ResolveType(signedAmount.Value, defaults.AmountMode);
             }
 
             if (type is null)
             {
-                errors.Add("Type must be Income or Expense.");
+                errors.Add("Tipo deve ser Receita ou Despesa.");
             }
 
-            if (type == TransactionType.Income &&
+            // Statement credits such as "Pagamento recebido" are not transactions, they settle the card.
+            if (defaults.AmountMode == ImportAmountMode.CardStatement &&
                 signedAmount < 0 &&
                 IsCreditCardPaymentDescription(description))
             {
@@ -236,47 +241,47 @@ public sealed class ImportService : IImportService
             var date = TryParseDate(GetValue(values, header, "date"));
             if (date is null)
             {
-                errors.Add("Date must use yyyy-MM-dd.");
+                errors.Add("Data invalida. Use dd/MM/yyyy ou yyyy-MM-dd.");
             }
 
             var dueDateValue = GetValue(values, header, "dueDate");
             var dueDate = TryParseOptionalDate(dueDateValue);
             if (!string.IsNullOrWhiteSpace(dueDateValue) && dueDate is null)
             {
-                errors.Add("Due date must use yyyy-MM-dd.");
+                errors.Add("Vencimento invalido. Use dd/MM/yyyy ou yyyy-MM-dd.");
             }
 
             var paymentDateValue = GetValue(values, header, "paymentDate");
             var paymentDate = TryParseOptionalDate(paymentDateValue);
             if (!string.IsNullOrWhiteSpace(paymentDateValue) && paymentDate is null)
             {
-                errors.Add("Payment date must use yyyy-MM-dd.");
+                errors.Add("Data de pagamento invalida. Use dd/MM/yyyy ou yyyy-MM-dd.");
             }
 
             var isPaidValue = GetValue(values, header, "isPaid");
             var parsedIsPaid = TryParseOptionalBool(isPaidValue);
             if (!string.IsNullOrWhiteSpace(isPaidValue) && parsedIsPaid is null)
             {
-                errors.Add("IsPaid must be true or false.");
+                errors.Add("Coluna 'pago' deve ser sim/nao.");
             }
 
-            var isPaid = parsedIsPaid ?? false;
+            // A payment date on its own already means the row was paid.
+            var isPaid = parsedIsPaid ?? (paymentDate is not null);
 
-            if (isPaid && paymentDate is null)
+            if (isPaid)
             {
-                errors.Add("Payment date is required when row is paid.");
+                paymentDate ??= date;
             }
-
-            if (!isPaid && paymentDate is not null)
+            else
             {
-                errors.Add("Payment date must be empty when row is pending.");
+                paymentDate = null;
             }
 
-            var accountId = TryParseGuid(GetValue(values, header, "accountId")) ?? defaultAccountId;
+            var accountId = TryParseGuid(GetValue(values, header, "accountId")) ?? defaults.AccountId;
             if (accountId is null ||
                 await _accountRepository.GetByIdAsync(userId, accountId.Value, cancellationToken) is null)
             {
-                errors.Add("Account not found.");
+                errors.Add("Selecione uma conta padrao para as linhas sem conta.");
             }
 
             var categoryIdValue = GetValue(values, header, "categoryId");
@@ -300,24 +305,22 @@ public sealed class ImportService : IImportService
                 categoryId = matchingRule?.CategoryId;
             }
 
-            if (category is null &&
-                categoryId is null &&
-                defaultCategoryId is not null)
+            if (category is null && defaults.CategoryId is not null)
             {
-                categoryId = defaultCategoryId.Value;
+                categoryId = defaults.CategoryId.Value;
                 category = await _categoryRepository.GetByIdAsync(userId, categoryId.Value, cancellationToken);
             }
 
             if (category is null)
             {
-                errors.Add("Category not found.");
+                errors.Add("Sem categoria. Escolha uma categoria padrao ou crie uma regra de palavra-chave.");
             }
             else if (type.HasValue &&
                      category.Type != CategoryType.Both &&
                      (type == TransactionType.Income && category.Type != CategoryType.Income ||
                       type == TransactionType.Expense && category.Type != CategoryType.Expense))
             {
-                errors.Add("Category type is incompatible with transaction type.");
+                errors.Add($"Categoria '{category.Name}' nao aceita lancamentos do tipo {TypeLabel(type.Value)}.");
             }
 
             rows.Add(new CsvImportRowPreviewDto(
@@ -702,10 +705,13 @@ public sealed class ImportService : IImportService
 
     private static List<List<string>> ParseCsv(string content)
     {
+        content = StripBom(content);
+
         var rows = new List<List<string>>();
         var row = new List<string>();
         var field = new StringBuilder();
         var inQuotes = false;
+        var separator = DetectSeparator(content);
 
         for (var index = 0; index < content.Length; index++)
         {
@@ -722,7 +728,7 @@ public sealed class ImportService : IImportService
                     inQuotes = !inQuotes;
                 }
             }
-            else if (current == ',' && !inQuotes)
+            else if (current == separator && !inQuotes)
             {
                 row.Add(field.ToString());
                 field.Clear();
@@ -789,6 +795,7 @@ public sealed class ImportService : IImportService
     {
         var normalized = value
             .Replace("R$", string.Empty, StringComparison.OrdinalIgnoreCase)
+            .Replace(NonBreakingSpace, string.Empty)
             .Replace(" ", string.Empty)
             .Trim();
 
@@ -797,20 +804,48 @@ public sealed class ImportService : IImportService
             return null;
         }
 
-        if (normalized.Contains(','))
+        // Accounting notation: (120,50) means -120,50.
+        var isNegative = false;
+        if (normalized.StartsWith('(') && normalized.EndsWith(')'))
+        {
+            isNegative = true;
+            normalized = normalized[1..^1];
+        }
+
+        // The separator that appears last is the decimal one; anything else groups thousands.
+        var lastComma = normalized.LastIndexOf(',');
+        var lastDot = normalized.LastIndexOf('.');
+
+        if (lastComma >= 0 && lastComma > lastDot)
         {
             normalized = normalized.Replace(".", string.Empty).Replace(',', '.');
         }
+        else if (lastDot >= 0)
+        {
+            normalized = normalized.Replace(",", string.Empty);
+        }
 
-        return decimal.TryParse(normalized, NumberStyles.Number, CultureInfo.InvariantCulture, out var parsed)
-            ? parsed
-            : null;
+        if (!decimal.TryParse(normalized, NumberStyles.Number, CultureInfo.InvariantCulture, out var parsed))
+        {
+            return null;
+        }
+
+        return isNegative ? -parsed : parsed;
     }
 
     private static DateOnly? TryParseDate(string value)
     {
-        var formats = new[] { "yyyy-MM-dd", "dd/MM/yyyy", "d/M/yyyy", "dd-MM-yyyy", "d-M-yyyy", "dd.MM.yyyy", "d.M.yyyy" };
-        return DateOnly.TryParseExact(value.Trim(), formats, CultureInfo.InvariantCulture, DateTimeStyles.None, out var parsed)
+        // Bank exports often carry a time component ("2026-06-01 00:00:00"); only the date matters.
+        var trimmed = value.Trim().Split(' ', 'T')[0];
+        var formats = new[]
+        {
+            "yyyy-MM-dd", "yyyy/MM/dd",
+            "dd/MM/yyyy", "d/M/yyyy", "dd/MM/yy", "d/M/yy",
+            "dd-MM-yyyy", "d-M-yyyy",
+            "dd.MM.yyyy", "d.M.yyyy"
+        };
+
+        return DateOnly.TryParseExact(trimmed, formats, CultureInfo.InvariantCulture, DateTimeStyles.None, out var parsed)
             ? parsed
             : null;
     }
@@ -822,13 +857,101 @@ public sealed class ImportService : IImportService
 
     private static bool? TryParseOptionalBool(string value)
     {
-        if (string.IsNullOrWhiteSpace(value))
+        var normalized = value.Trim().ToLowerInvariant();
+
+        return normalized switch
         {
-            return null;
+            "" => null,
+            "true" or "1" or "sim" or "s" or "yes" or "y" or "x" or "pago" => true,
+            "false" or "0" or "nao" or "não" or "n" or "no" or "pendente" => false,
+            _ => null
+        };
+    }
+
+    /// <summary>
+    /// Spreadsheets exported in pt-BR use ';' because ',' is the decimal separator.
+    /// Picks whichever candidate appears most often outside quotes in the header line.
+    /// </summary>
+    private static char DetectSeparator(string content)
+    {
+        var headerLine = content
+            .Split('\n')
+            .Select(line => line.Trim('\r'))
+            .FirstOrDefault(line => !string.IsNullOrWhiteSpace(line));
+
+        if (headerLine is null)
+        {
+            return ',';
         }
 
-        return bool.TryParse(value, out var parsed) ? parsed : null;
+        var counts = new Dictionary<char, int> { [','] = 0, [';'] = 0, ['\t'] = 0 };
+        var inQuotes = false;
+
+        foreach (var current in headerLine)
+        {
+            if (current == '"')
+            {
+                inQuotes = !inQuotes;
+            }
+            else if (!inQuotes && counts.ContainsKey(current))
+            {
+                counts[current]++;
+            }
+        }
+
+        var best = counts.OrderByDescending(entry => entry.Value).First();
+        return best.Value == 0 ? ',' : best.Key;
     }
+
+    private static string StripBom(string value)
+    {
+        return value.TrimStart(ByteOrderMark);
+    }
+
+    private static TransactionType? ResolveType(decimal signedAmount, ImportAmountMode mode)
+    {
+        return mode switch
+        {
+            ImportAmountMode.AllExpense => TransactionType.Expense,
+            ImportAmountMode.AllIncome => TransactionType.Income,
+            ImportAmountMode.BankStatement => signedAmount < 0 ? TransactionType.Expense : TransactionType.Income,
+            _ => signedAmount < 0 ? TransactionType.Income : TransactionType.Expense
+        };
+    }
+
+    private static TransactionType? TryParseTransactionType(string value)
+    {
+        var normalized = value.Trim().ToLowerInvariant();
+
+        return normalized switch
+        {
+            "" => null,
+            "expense" or "despesa" or "saida" or "saída" or "debito" or "débito" or "d" => TransactionType.Expense,
+            "income" or "receita" or "entrada" or "credito" or "crédito" or "c" => TransactionType.Income,
+            _ => TryParseEnum<TransactionType>(value)
+        };
+    }
+
+    private static string TypeLabel(TransactionType type)
+    {
+        return type == TransactionType.Income ? "receita" : "despesa";
+    }
+
+    private static string ColumnLabel(string column)
+    {
+        return column switch
+        {
+            "description" => "descricao",
+            "amount" => "valor",
+            "date" => "data",
+            _ => column
+        };
+    }
+
+    private sealed record ImportDefaults(
+        Guid? AccountId,
+        Guid? CategoryId,
+        ImportAmountMode AmountMode);
 
     private static Guid? TryParseGuid(string value)
     {

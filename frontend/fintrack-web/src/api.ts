@@ -204,6 +204,16 @@ export type CardStatementImportRequest = {
   dueDate: string
   isPaid: boolean
   paymentDate: string | null
+  defaultCategoryId: string | null
+}
+
+/** How the backend reads the sign of the amount column when the file has no type column. */
+export type ImportAmountMode = 'CardStatement' | 'BankStatement' | 'AllExpense' | 'AllIncome'
+
+export type ImportDefaults = {
+  defaultAccountId: string | null
+  defaultCategoryId: string | null
+  amountMode: ImportAmountMode
 }
 
 type TransactionFilters = {
@@ -329,25 +339,25 @@ export const api = {
     }),
   getForecast: (year: number, month: number, months = 6) =>
     request<ForecastMonth[]>(`/api/forecast${toQueryString({ year, month, months })}`),
-  previewCsvImport: (fileName: string, content: string, defaultAccountId: string | null, defaultCategoryId: string | null) =>
+  previewCsvImport: (fileName: string, content: string, defaults: ImportDefaults) =>
     request<CsvImportPreview>('/api/imports/csv/preview', {
       method: 'POST',
-      body: JSON.stringify({ fileName, content, defaultAccountId, defaultCategoryId }),
+      body: JSON.stringify({ fileName, content, ...defaults }),
     }),
-  commitCsvImport: (fileName: string, content: string, defaultAccountId: string | null, defaultCategoryId: string | null) =>
+  commitCsvImport: (fileName: string, content: string, defaults: ImportDefaults) =>
     request<ImportBatch>('/api/imports/csv/commit', {
       method: 'POST',
-      body: JSON.stringify({ fileName, content, defaultAccountId, defaultCategoryId }),
+      body: JSON.stringify({ fileName, content, ...defaults }),
     }),
-  previewExcelImport: (fileName: string, contentBase64: string, worksheetName: string | null) =>
+  previewExcelImport: (fileName: string, contentBase64: string, defaults: ImportDefaults) =>
     request<CsvImportPreview>('/api/imports/excel/preview', {
       method: 'POST',
-      body: JSON.stringify({ fileName, contentBase64, worksheetName }),
+      body: JSON.stringify({ fileName, contentBase64, worksheetName: null, ...defaults }),
     }),
-  commitExcelImport: (fileName: string, contentBase64: string, worksheetName: string | null) =>
+  commitExcelImport: (fileName: string, contentBase64: string, defaults: ImportDefaults) =>
     request<ImportBatch>('/api/imports/excel/commit', {
       method: 'POST',
-      body: JSON.stringify({ fileName, contentBase64, worksheetName }),
+      body: JSON.stringify({ fileName, contentBase64, worksheetName: null, ...defaults }),
     }),
   previewCardStatementImport: (statement: CardStatementImportRequest) =>
     request<CsvImportPreview>('/api/imports/card-statement/preview', {

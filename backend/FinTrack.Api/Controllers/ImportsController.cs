@@ -8,6 +8,10 @@ namespace FinTrack.Api.Controllers;
 [Route("api/imports")]
 public sealed class ImportsController : ControllerBase
 {
+    private const string ExcelReadError = "Nao foi possivel ler a planilha. Envie um arquivo .xlsx valido.";
+    private const string CardStatementReadError =
+        "Nao foi possivel ler a fatura. Se o PDF for digitalizado, cole o texto das compras manualmente.";
+
     private static readonly Guid DemoUserId = Guid.Parse("11111111-1111-1111-1111-111111111111");
 
     private readonly IImportService _importService;
@@ -52,7 +56,7 @@ public sealed class ImportsController : ControllerBase
         }
         catch (FormatException)
         {
-            return BadRequest(new { message = "Excel content must be a valid base64 string." });
+            return BadRequest(new { message = ExcelReadError });
         }
         catch (InvalidOperationException ex)
         {
@@ -72,7 +76,7 @@ public sealed class ImportsController : ControllerBase
         }
         catch (FormatException)
         {
-            return BadRequest(new { message = "Excel content must be a valid base64 string." });
+            return BadRequest(new { message = ExcelReadError });
         }
         catch (InvalidOperationException ex)
         {
@@ -92,8 +96,15 @@ public sealed class ImportsController : ControllerBase
         CardStatementPreviewRequest request,
         CancellationToken cancellationToken)
     {
-        var preview = await _importService.PreviewCardStatementAsync(DemoUserId, request, cancellationToken);
-        return Ok(preview);
+        try
+        {
+            var preview = await _importService.PreviewCardStatementAsync(DemoUserId, request, cancellationToken);
+            return Ok(preview);
+        }
+        catch (Exception ex) when (ex is FormatException or InvalidOperationException)
+        {
+            return BadRequest(new { message = CardStatementReadError });
+        }
     }
 
     [HttpPost("card-statement/commit")]
@@ -101,7 +112,16 @@ public sealed class ImportsController : ControllerBase
         CommitCardStatementImportRequest request,
         CancellationToken cancellationToken)
     {
-        var result = await _importService.CommitCardStatementAsync(DemoUserId, request, cancellationToken);
+        Result<ImportBatchDto> result;
+        try
+        {
+            result = await _importService.CommitCardStatementAsync(DemoUserId, request, cancellationToken);
+        }
+        catch (Exception ex) when (ex is FormatException or InvalidOperationException)
+        {
+            return BadRequest(new { message = CardStatementReadError });
+        }
+
         if (!result.IsSuccess)
         {
             return BadRequest(new { message = result.Error });
