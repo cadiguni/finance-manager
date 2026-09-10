@@ -7,10 +7,12 @@ using FinTrack.Domain.Entities;
 using FinTrack.Domain.Enums;
 using System.Globalization;
 using System.IO.Compression;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Xml.Linq;
 using UglyToad.PdfPig;
+using UglyToad.PdfPig.DocumentLayoutAnalysis.TextExtractor;
 
 namespace FinTrack.Application.Imports;
 
@@ -80,6 +82,12 @@ public sealed class ImportService : IImportService
         CommitCsvImportRequest request,
         CancellationToken cancellationToken)
     {
+        var contentHash = ComputeHash($"csv\n{request.Content}");
+        if (await _importBatchRepository.ExistsByContentHashAsync(userId, contentHash, cancellationToken))
+        {
+            return Result<ImportBatchDto>.Failure("Este arquivo já foi importado.");
+        }
+
         var rows = await ParseAndValidateAsync(
             userId,
             ParseCsv(request.Content),
@@ -90,7 +98,8 @@ public sealed class ImportService : IImportService
             rows,
             string.IsNullOrWhiteSpace(request.FileName) ? "import.csv" : request.FileName.Trim(),
             FileImportType.Csv,
-            "Nenhuma linha valida no CSV.",
+            contentHash,
+            "Não foi possível importar o CSV porque nenhuma linha válida foi encontrada.",
             cancellationToken);
     }
 
@@ -113,6 +122,12 @@ public sealed class ImportService : IImportService
         CommitExcelImportRequest request,
         CancellationToken cancellationToken)
     {
+        var contentHash = ComputeHash($"excel\n{request.ContentBase64}");
+        if (await _importBatchRepository.ExistsByContentHashAsync(userId, contentHash, cancellationToken))
+        {
+            return Result<ImportBatchDto>.Failure("Este arquivo já foi importado.");
+        }
+
         var rows = await ParseAndValidateAsync(
             userId,
             ParseExcel(request.ContentBase64, request.WorksheetName),
@@ -123,7 +138,8 @@ public sealed class ImportService : IImportService
             rows,
             string.IsNullOrWhiteSpace(request.FileName) ? "import.xlsx" : request.FileName.Trim(),
             FileImportType.Excel,
-            "Nenhuma linha valida na planilha.",
+            contentHash,
+            "Não foi possível importar o Excel porque nenhuma linha válida foi encontrada.",
             cancellationToken);
     }
 
@@ -147,6 +163,13 @@ public sealed class ImportService : IImportService
         CommitCardStatementImportRequest request,
         CancellationToken cancellationToken)
     {
+        var contentHash = ComputeHash(
+            $"card-statement\n{request.ContentBase64 ?? request.Content}");
+        if (await _importBatchRepository.ExistsByContentHashAsync(userId, contentHash, cancellationToken))
+        {
+            return Result<ImportBatchDto>.Failure("Este arquivo já foi importado.");
+        }
+
         var content = ExtractCardStatementContent(request.FileName, request.Content, request.ContentBase64);
         var rows = await ParseAndValidateAsync(
             userId,
@@ -159,7 +182,8 @@ public sealed class ImportService : IImportService
             rows,
             string.IsNullOrWhiteSpace(request.FileName) ? "card-statement.txt" : request.FileName.Trim(),
             FileImportType.Pdf,
-            "Nenhuma linha de compra reconhecida na fatura.",
+            contentHash,
+            "Não foi possível importar o PDF porque nenhum lançamento válido foi encontrado.",
             cancellationToken);
     }
 
@@ -197,17 +221,18 @@ public sealed class ImportService : IImportService
             .ToList();
 
         var rows = new List<CsvImportRowPreviewDto>();
+        var hashesInFile = new HashSet<string>(StringComparer.Ordinal);
         for (var index = 1; index < records.Count; index++)
         {
             var values = records[index];
             var errors = new List<string>();
             errors.AddRange(missingColumns.Select(column =>
-                $"Coluna obrigatoria ausente: '{ColumnLabel(column)}'."));
+                $"Coluna obrigatória ausente: '{ColumnLabel(column)}'."));
 
             var description = GetValue(values, header, "description").Trim();
             if (string.IsNullOrWhiteSpace(description))
             {
-                errors.Add("Descricao e obrigatoria.");
+                errors.Add("Descrição é obrigatória.");
             }
 
             var signedAmount = TryParseDecimal(GetValue(values, header, "amount"));
@@ -241,28 +266,28 @@ public sealed class ImportService : IImportService
             var date = TryParseDate(GetValue(values, header, "date"));
             if (date is null)
             {
-                errors.Add("Data invalida. Use dd/MM/yyyy ou yyyy-MM-dd.");
+                errors.Add("Data inválida. Use dd/MM/yyyy ou yyyy-MM-dd.");
             }
 
             var dueDateValue = GetValue(values, header, "dueDate");
             var dueDate = TryParseOptionalDate(dueDateValue);
             if (!string.IsNullOrWhiteSpace(dueDateValue) && dueDate is null)
             {
-                errors.Add("Vencimento invalido. Use dd/MM/yyyy ou yyyy-MM-dd.");
+                errors.Add("Vencimento inválido. Use dd/MM/yyyy ou yyyy-MM-dd.");
             }
 
             var paymentDateValue = GetValue(values, header, "paymentDate");
             var paymentDate = TryParseOptionalDate(paymentDateValue);
             if (!string.IsNullOrWhiteSpace(paymentDateValue) && paymentDate is null)
             {
-                errors.Add("Data de pagamento invalida. Use dd/MM/yyyy ou yyyy-MM-dd.");
+                errors.Add("Data de pagamento inválida. Use dd/MM/yyyy ou yyyy-MM-dd.");
             }
 
             var isPaidValue = GetValue(values, header, "isPaid");
             var parsedIsPaid = TryParseOptionalBool(isPaidValue);
             if (!string.IsNullOrWhiteSpace(isPaidValue) && parsedIsPaid is null)
             {
-                errors.Add("Coluna 'pago' deve ser sim/nao.");
+                errors.Add("Coluna 'pago' deve ser sim/não.");
             }
 
             // A payment date on its own already means the row was paid.
@@ -281,7 +306,7 @@ public sealed class ImportService : IImportService
             if (accountId is null ||
                 await _accountRepository.GetByIdAsync(userId, accountId.Value, cancellationToken) is null)
             {
-                errors.Add("Selecione uma conta padrao para as linhas sem conta.");
+                errors.Add("Selecione uma conta padrão para as linhas sem conta.");
             }
 
             var categoryIdValue = GetValue(values, header, "categoryId");
@@ -311,16 +336,55 @@ public sealed class ImportService : IImportService
                 category = await _categoryRepository.GetByIdAsync(userId, categoryId.Value, cancellationToken);
             }
 
+            if (category is null &&
+                categoryId is null &&
+                type == TransactionType.Expense)
+            {
+                category = (await _categoryRepository.GetAllAsync(userId, cancellationToken))
+                    .FirstOrDefault(item =>
+                        item.Type is CategoryType.Expense or CategoryType.Both &&
+                        string.Equals(item.Name, "Outros", StringComparison.OrdinalIgnoreCase));
+                categoryId = category?.Id;
+            }
+
             if (category is null)
             {
-                errors.Add("Sem categoria. Escolha uma categoria padrao ou crie uma regra de palavra-chave.");
+                errors.Add("Sem categoria. Escolha uma categoria padrão ou crie uma regra de palavra-chave.");
             }
             else if (type.HasValue &&
                      category.Type != CategoryType.Both &&
                      (type == TransactionType.Income && category.Type != CategoryType.Income ||
                       type == TransactionType.Expense && category.Type != CategoryType.Expense))
             {
-                errors.Add($"Categoria '{category.Name}' nao aceita lancamentos do tipo {TypeLabel(type.Value)}.");
+                errors.Add($"Categoria '{category.Name}' não aceita lançamentos do tipo {TypeLabel(type.Value)}.");
+            }
+
+            string? importHash = null;
+            if (amount.HasValue &&
+                type.HasValue &&
+                date.HasValue &&
+                accountId.HasValue &&
+                categoryId.HasValue)
+            {
+                importHash = ComputeRowHash(
+                    accountId.Value,
+                    categoryId.Value,
+                    description,
+                    amount.Value,
+                    type.Value,
+                    date.Value,
+                    dueDate,
+                    isPaid,
+                    paymentDate);
+
+                if (!hashesInFile.Add(importHash) ||
+                    await _transactionRepository.ExistsByImportHashAsync(
+                        userId,
+                        importHash,
+                        cancellationToken))
+                {
+                    errors.Add("Este lançamento já foi importado.");
+                }
             }
 
             rows.Add(new CsvImportRowPreviewDto(
@@ -334,6 +398,7 @@ public sealed class ImportService : IImportService
                 dueDate,
                 isPaid,
                 paymentDate,
+                importHash,
                 errors));
         }
 
@@ -345,21 +410,33 @@ public sealed class ImportService : IImportService
         IReadOnlyList<CsvImportRowPreviewDto> rows,
         string fileName,
         FileImportType fileType,
+        string contentHash,
         string emptyRowsError,
         CancellationToken cancellationToken)
     {
         var validRows = rows.Where(row => row.Errors.Count == 0).ToList();
+        if (validRows.Count == 0)
+        {
+            return Result<ImportBatchDto>.Failure(emptyRowsError);
+        }
 
         var batch = new ImportBatch
         {
             UserId = userId,
             FileName = fileName,
+            ContentHash = contentHash,
             FileType = fileType,
             ImportedAt = DateTime.UtcNow,
             TotalRows = rows.Count,
             SuccessRows = validRows.Count,
             FailedRows = rows.Count - validRows.Count,
-            Status = validRows.Count == 0 ? FileImportStatus.Failed : FileImportStatus.Completed
+            IncomeAmount = validRows
+                .Where(row => row.Type == TransactionType.Income)
+                .Sum(row => row.Amount!.Value),
+            ExpenseAmount = validRows
+                .Where(row => row.Type == TransactionType.Expense)
+                .Sum(row => row.Amount!.Value),
+            Status = FileImportStatus.Completed
         };
 
         await _importBatchRepository.AddAsync(batch, cancellationToken);
@@ -377,15 +454,45 @@ public sealed class ImportService : IImportService
                 Date = row.Date!.Value,
                 DueDate = row.DueDate,
                 IsPaid = row.IsPaid ?? false,
-                PaymentDate = row.PaymentDate
+                PaymentDate = row.PaymentDate,
+                ImportHash = row.ImportHash
             }, cancellationToken);
         }
 
         await _transactionRepository.SaveChangesAsync(cancellationToken);
 
-        return validRows.Count == 0
-            ? Result<ImportBatchDto>.Failure(emptyRowsError)
-            : Result<ImportBatchDto>.Success(MapToDto(batch));
+        return Result<ImportBatchDto>.Success(MapToDto(batch));
+    }
+
+    private static string ComputeRowHash(
+        Guid accountId,
+        Guid categoryId,
+        string description,
+        decimal amount,
+        TransactionType type,
+        DateOnly date,
+        DateOnly? dueDate,
+        bool isPaid,
+        DateOnly? paymentDate)
+    {
+        var canonicalValue = string.Join(
+            "|",
+            accountId.ToString("N"),
+            categoryId.ToString("N"),
+            description.Trim().ToUpperInvariant(),
+            amount.ToString("0.00", CultureInfo.InvariantCulture),
+            type,
+            date.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
+            dueDate?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) ?? string.Empty,
+            isPaid,
+            paymentDate?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) ?? string.Empty);
+
+        return ComputeHash(canonicalValue);
+    }
+
+    private static string ComputeHash(string value)
+    {
+        return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(value)));
     }
 
     private static List<List<string>> ParseExcel(string contentBase64, string? worksheetName)
@@ -511,7 +618,7 @@ public sealed class ImportService : IImportService
         var builder = new StringBuilder();
         foreach (var page in document.GetPages())
         {
-            builder.AppendLine(page.Text);
+            builder.AppendLine(ContentOrderTextExtractor.GetText(page));
         }
 
         return builder.ToString();
@@ -836,7 +943,7 @@ public sealed class ImportService : IImportService
     private static DateOnly? TryParseDate(string value)
     {
         // Bank exports often carry a time component ("2026-06-01 00:00:00"); only the date matters.
-        var trimmed = value.Trim().Split(' ', 'T')[0];
+        var normalized = value.Trim().Split(' ', 'T')[0];
         var formats = new[]
         {
             "yyyy-MM-dd", "yyyy/MM/dd",
@@ -845,9 +952,36 @@ public sealed class ImportService : IImportService
             "dd.MM.yyyy", "d.M.yyyy"
         };
 
-        return DateOnly.TryParseExact(trimmed, formats, CultureInfo.InvariantCulture, DateTimeStyles.None, out var parsed)
-            ? parsed
-            : null;
+        if (DateOnly.TryParseExact(
+                normalized,
+                formats,
+                CultureInfo.InvariantCulture,
+                DateTimeStyles.None,
+                out var parsed))
+        {
+            return parsed;
+        }
+
+        // Excel stores dates as a day count since 1899-12-30 and exports them as a bare number.
+        if (double.TryParse(
+                normalized,
+                NumberStyles.Float,
+                CultureInfo.InvariantCulture,
+                out var excelSerialDate) &&
+            excelSerialDate is >= 1 and <= 2_958_465)
+        {
+            try
+            {
+                return DateOnly.FromDateTime(
+                    new DateTime(1899, 12, 30).AddDays(excelSerialDate));
+            }
+            catch (ArgumentOutOfRangeException)
+            {
+                return null;
+            }
+        }
+
+        return null;
     }
 
     private static DateOnly? TryParseOptionalDate(string value)
@@ -982,6 +1116,8 @@ public sealed class ImportService : IImportService
             batch.TotalRows,
             batch.SuccessRows,
             batch.FailedRows,
+            batch.IncomeAmount,
+            batch.ExpenseAmount,
             batch.Status);
     }
 }

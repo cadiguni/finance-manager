@@ -95,12 +95,16 @@ public sealed class CategoryService : ICategoryService
 
         if (await _repository.HasChildrenAsync(userId, id, cancellationToken))
         {
-            return Result.Failure("Category has subcategories and cannot be deleted.");
+            return Result.Failure(
+                "Não é possível excluir esta categoria porque ela possui subcategorias.");
         }
 
-        if (await _repository.HasTransactionsAsync(userId, id, cancellationToken))
+        if (await _repository.HasTransactionsAsync(userId, id, cancellationToken) ||
+            await _repository.HasRecurringRulesAsync(userId, id, cancellationToken) ||
+            await _repository.HasKeywordRulesAsync(userId, id, cancellationToken))
         {
-            return Result.Failure("Category has transactions and cannot be deleted.");
+            return Result.Failure(
+                "Não é possível excluir esta categoria porque ela está sendo usada em transações, recorrências ou regras de categorização.");
         }
 
         _repository.Remove(category);

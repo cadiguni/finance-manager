@@ -19,6 +19,7 @@ public sealed record CsvImportRowPreviewDto(
     DateOnly? DueDate,
     bool? IsPaid,
     DateOnly? PaymentDate,
+    string? ImportHash,
     IReadOnlyList<string> Errors);
 
 public sealed record ImportBatchDto(
@@ -29,4 +30,6 @@ public sealed record ImportBatchDto(
     int TotalRows,
     int SuccessRows,
     int FailedRows,
+    decimal IncomeAmount,
+    decimal ExpenseAmount,
     FileImportStatus Status);

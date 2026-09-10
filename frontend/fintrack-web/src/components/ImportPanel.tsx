@@ -20,6 +20,11 @@ const modeLabels: Record<Mode, string> = {
   card: 'Fatura do cartão',
 }
 
+const dateTimeFormat = new Intl.DateTimeFormat('pt-BR', {
+  dateStyle: 'short',
+  timeStyle: 'short',
+})
+
 const amountModeLabels: Record<ImportAmountMode, string> = {
   CardStatement: 'Fatura de cartão (valor positivo = gasto)',
   BankStatement: 'Extrato bancário (valor negativo = gasto)',
@@ -78,6 +83,9 @@ export default function ImportPanel({
   )
   const hasContent = mode === 'excel' ? Boolean(base64) : Boolean(text.trim() || base64)
   const canPreview = hasContent && Boolean(accountId) && (mode !== 'card' || Boolean(dueDate))
+  const previewExpenseTotal = (preview?.rows ?? [])
+    .filter((row) => row.errors.length === 0 && row.type === 'Expense')
+    .reduce((total, row) => total + (row.amount ?? 0), 0)
 
   function reset(nextMode: Mode) {
     setMode(nextMode)
@@ -203,16 +211,26 @@ export default function ImportPanel({
         </div>
 
         <div className="space-y-4">
-          <div>
-            <span className="mb-1 block text-sm font-medium text-slate-700">Arquivo</span>
-            <input
-              accept={mode === 'excel' ? '.xlsx' : mode === 'card' ? '.pdf,.txt,.csv' : '.csv,.txt'}
-              className="block w-full cursor-pointer rounded-lg border border-dashed border-slate-300 bg-slate-50 px-3 py-3 text-sm file:mr-3 file:rounded-md file:border-0 file:bg-teal-700 file:px-3 file:py-1.5 file:text-sm file:font-medium file:text-white hover:bg-slate-100"
-              type="file"
-              onChange={(event) => void selectFile(event.target.files?.[0] ?? null)}
-            />
-            {fileName && <p className="mt-1 text-xs text-slate-500">{fileName}</p>}
-          </div>
+          <FilePicker
+            accept={
+              mode === 'excel'
+                ? '.xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+                : mode === 'card'
+                  ? '.pdf,.txt,.csv,application/pdf,text/plain'
+                  : '.csv,.txt,text/csv'
+            }
+            description={
+              fileName
+                ? `Selecionado: ${fileName}`
+                : mode === 'excel'
+                  ? 'Planilha .xlsx'
+                  : mode === 'card'
+                    ? 'Fatura .pdf ou arquivo de texto'
+                    : 'Arquivo .csv com cabeçalho'
+            }
+            label={`Selecionar ${modeLabels[mode]}`}
+            onChange={(file) => void selectFile(file)}
+          />
 
           {mode !== 'excel' && (
             <TextArea
@@ -291,9 +309,9 @@ export default function ImportPanel({
             </p>
           )}
 
-          <div className="flex flex-wrap gap-2">
+          <div className="flex flex-col gap-2 rounded-lg border border-slate-200 bg-slate-50 p-3 sm:flex-row">
             <Button disabled={!canPreview} loading={busy} variant="secondary" onClick={handlePreview}>
-              Conferir
+              1. Conferir arquivo
             </Button>
             <Button
               disabled={!preview || preview.validRows === 0}
@@ -301,14 +319,33 @@ export default function ImportPanel({
               onClick={handleCommit}
             >
               <Upload size={16} />
-              Importar {preview ? `${preview.validRows} linha(s)` : ''}
+              2. Importar {preview ? `${preview.validRows} linha(s)` : ''}
             </Button>
           </div>
+
+          {!preview && (
+            <p className="text-xs text-slate-500">
+              A importação é liberada depois que você conferir o arquivo.
+            </p>
+          )}
         </div>
       </Card>
 
       {preview && (
         <Card title={`Conferência · ${preview.validRows} ok · ${preview.invalidRows} com problema`}>
+          <div className="mb-3 grid gap-2 rounded-lg bg-slate-50 px-3 py-2 text-sm sm:grid-cols-3">
+            <span>
+              <strong>{preview.validRows}</strong> de {preview.totalRows} prontas
+            </span>
+            {preview.invalidRows > 0 && (
+              <span className="text-red-700">
+                <strong>{preview.invalidRows}</strong> com problema
+              </span>
+            )}
+            <span className="font-semibold text-slate-900 sm:text-right">
+              Gastos: {money(previewExpenseTotal)}
+            </span>
+          </div>
           {preview.rows.length === 0 ? (
             <Empty>Nenhuma linha reconhecida no arquivo.</Empty>
           ) : (
@@ -356,17 +393,58 @@ export default function ImportPanel({
         ) : (
           <ul className="divide-y divide-slate-100 text-sm">
             {history.map((batch) => (
-              <li key={batch.id} className="flex flex-wrap items-center justify-between gap-2 py-2">
-                <span className="font-medium text-slate-800">{batch.fileName}</span>
-                <span className="text-slate-500">
-                  {new Date(batch.importedAt).toLocaleDateString('pt-BR')} · {batch.successRows} ok
-                  {batch.failedRows > 0 && ` · ${batch.failedRows} com erro`}
-                </span>
+              <li key={batch.id} className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 py-2.5">
+                <div className="min-w-0">
+                  <p className="truncate font-medium text-slate-800" title={batch.fileName}>
+                    {batch.fileName}
+                  </p>
+                  <p className="text-xs text-slate-500">
+                    {dateTimeFormat.format(new Date(batch.importedAt))} · {batch.successRows} importados
+                    {batch.failedRows > 0 && ` · ${batch.failedRows} com falha`}
+                  </p>
+                </div>
+                <div className="shrink-0 text-right text-xs">
+                  <p className="font-semibold text-red-700">- {money(batch.expenseAmount)}</p>
+                  {batch.incomeAmount > 0 && (
+                    <p className="font-semibold text-emerald-700">+ {money(batch.incomeAmount)}</p>
+                  )}
+                </div>
               </li>
             ))}
           </ul>
         )}
       </Card>
     </div>
+  )
+}
+
+function FilePicker({
+  accept,
+  description,
+  label,
+  onChange,
+}: {
+  accept: string
+  description: string
+  label: string
+  onChange: (file: File | null) => void
+}) {
+  return (
+    <label className="flex cursor-pointer items-center justify-between gap-4 rounded-lg border-2 border-dashed border-teal-200 bg-teal-50/50 px-4 py-4 transition hover:border-teal-400 hover:bg-teal-50">
+      <span className="min-w-0">
+        <span className="block text-sm font-semibold text-teal-900">{label}</span>
+        <span className="mt-1 block truncate text-xs text-slate-500">{description}</span>
+      </span>
+      <span className="inline-flex shrink-0 items-center gap-2 rounded-md bg-white px-3 py-2 text-sm font-semibold text-teal-800 shadow-sm ring-1 ring-teal-200">
+        <Upload size={16} />
+        Procurar
+      </span>
+      <input
+        accept={accept}
+        className="sr-only"
+        type="file"
+        onChange={(event) => onChange(event.target.files?.[0] ?? null)}
+      />
+    </label>
   )
 }
