@@ -1,3 +1,4 @@
+using FinTrack.Api.Middleware;
 using FinTrack.Application;
 using FinTrack.Infrastructure;
 using FinTrack.Infrastructure.Persistence;
@@ -30,11 +31,19 @@ builder.Services.AddControllers()
 builder.Services.AddEndpointsApiExplorer();
 builder.Services.AddSwaggerGen();
 
+builder.Services.AddProblemDetails();
+builder.Services.AddExceptionHandler<GlobalExceptionHandler>();
+
+builder.Services.AddHealthChecks()
+    .AddDbContextCheck<FinTrackDbContext>("database");
+
 builder.Services
     .AddApplication()
     .AddInfrastructure(builder.Configuration);
 
 var app = builder.Build();
+
+app.UseExceptionHandler();
 
 if (app.Environment.IsDevelopment())
 {
@@ -49,5 +58,6 @@ if (app.Environment.IsDevelopment())
 app.UseHttpsRedirection();
 app.UseCors("Frontend");
 app.MapControllers();
+app.MapHealthChecks("/health");
 
 app.Run();

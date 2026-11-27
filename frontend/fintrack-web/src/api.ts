@@ -250,9 +250,12 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   }
 
   if (!response.ok) {
+    // `message` is what the controllers return on a Result failure; `detail` is the ProblemDetails
+    // field the API fills for unhandled exceptions. `title` is skipped on purpose: for a bare 404 it
+    // holds the English status text, and the HTTP-code fallback below reads better than that.
     const message = await response
       .json()
-      .then((body) => body.message as string | undefined)
+      .then((body) => (body.message ?? body.detail) as string | undefined)
       .catch(() => undefined)
 
     throw new Error(message ?? `Erro HTTP ${response.status}`)

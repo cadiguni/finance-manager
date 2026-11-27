@@ -65,15 +65,26 @@ public sealed class TransactionRepository : ITransactionRepository
             .FirstOrDefaultAsync(transaction => transaction.UserId == userId && transaction.Id == id, cancellationToken);
     }
 
-    public async Task<bool> ExistsByImportHashAsync(
+    public async Task<IReadOnlySet<string>> GetExistingImportHashesAsync(
         Guid userId,
-        string importHash,
+        IReadOnlyCollection<string> importHashes,
         CancellationToken cancellationToken)
     {
-        return await _dbContext.Transactions
-            .AnyAsync(
-                transaction => transaction.UserId == userId && transaction.ImportHash == importHash,
-                cancellationToken);
+        if (importHashes.Count == 0)
+        {
+            return new HashSet<string>(StringComparer.Ordinal);
+        }
+
+        var found = await _dbContext.Transactions
+            .AsNoTracking()
+            .Where(transaction =>
+                transaction.UserId == userId &&
+                transaction.ImportHash != null &&
+                importHashes.Contains(transaction.ImportHash))
+            .Select(transaction => transaction.ImportHash!)
+            .ToListAsync(cancellationToken);
+
+        return new HashSet<string>(found, StringComparer.Ordinal);
     }
 
     public async Task AddAsync(Transaction transaction, CancellationToken cancellationToken)

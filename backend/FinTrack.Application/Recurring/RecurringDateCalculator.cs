@@ -19,7 +19,10 @@ public static class RecurringDateCalculator
 
         var dates = new List<DateOnly>();
         var current = NormalizeDate(startDate.Year, startDate.Month, dayOfMonth);
-        if (current < startDate)
+
+        // Weekly rules advance in 7-day steps, so a single jump can still land before the rule
+        // started (day 5 anchor with a day-20 start). Keep stepping until the first valid occurrence.
+        while (current < startDate)
         {
             current = Next(frequency, current, dayOfMonth);
         }

@@ -40,6 +40,10 @@ jobs:
         working-directory: frontend/fintrack-web
         run: npm ci
 
+      - name: Lint frontend
+        working-directory: frontend/fintrack-web
+        run: npm run lint
+
       - name: Build frontend
         working-directory: frontend/fintrack-web
         run: npm run build

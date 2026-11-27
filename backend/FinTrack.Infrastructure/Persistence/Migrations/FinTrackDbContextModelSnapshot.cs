@@ -17,7 +17,7 @@ namespace FinTrack.Infrastructure.Persistence.Migrations
         {
 #pragma warning disable 612, 618
             modelBuilder
-                .HasAnnotation("ProductVersion", "10.0.12")
+                .HasAnnotation("ProductVersion", "10.0.15")
                 .HasAnnotation("Relational:MaxIdentifierLength", 63);
 
             NpgsqlModelBuilderExtensions.UseIdentityByDefaultColumns(modelBuilder);
@@ -684,6 +684,12 @@ namespace FinTrack.Infrastructure.Persistence.Migrations
                     b.HasIndex("InstallmentGroupId");
 
                     b.HasIndex("RecurringRuleId");
+
+                    b.HasIndex("UserId", "AccountId");
+
+                    b.HasIndex("UserId", "CategoryId");
+
+                    b.HasIndex("UserId", "Date");
 
                     b.HasIndex("UserId", "ImportHash")
                         .IsUnique();

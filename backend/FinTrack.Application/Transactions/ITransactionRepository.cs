@@ -10,9 +10,13 @@ public interface ITransactionRepository
         CancellationToken cancellationToken);
 
     Task<Transaction?> GetByIdAsync(Guid userId, Guid id, CancellationToken cancellationToken);
-    Task<bool> ExistsByImportHashAsync(
+    /// <summary>
+    /// Returns the subset of <paramref name="importHashes"/> already stored for the user, in a single
+    /// query — an import checks every parsed row at once instead of one round-trip per row.
+    /// </summary>
+    Task<IReadOnlySet<string>> GetExistingImportHashesAsync(
         Guid userId,
-        string importHash,
+        IReadOnlyCollection<string> importHashes,
         CancellationToken cancellationToken);
     Task AddAsync(Transaction transaction, CancellationToken cancellationToken);
     void Remove(Transaction transaction);

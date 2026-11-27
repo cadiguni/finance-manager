@@ -261,6 +261,32 @@ public class ImportServiceExcelTests
     }
 
     [Fact]
+    public async Task PreviewCsvAsync_WhenRowIsDuplicatedInFileAndAlreadyImported_ReportsErrorOnce()
+    {
+        var fixture = TestFixture.Create();
+        var firstRequest = CreateCsvRequest("first.csv", fixture.Account.Id, fixture.Category.Id);
+        await fixture.Service.CommitCsvAsync(fixture.UserId, firstRequest, CancellationToken.None);
+
+        // The same row twice in a file that was already imported: the in-file check and the
+        // database check must not both report it.
+        var repeated = firstRequest.Content + "\nMercado,120.50,Expense,2026-06-10";
+        var preview = await fixture.Service.PreviewCsvAsync(
+            fixture.UserId,
+            new CsvPreviewRequest(
+                "second.csv",
+                repeated,
+                fixture.Account.Id,
+                fixture.Category.Id),
+            CancellationToken.None);
+
+        Assert.Equal(0, preview.ValidRows);
+        Assert.Equal(2, preview.Rows.Count);
+        Assert.All(preview.Rows, row => Assert.Single(row.Errors));
+        Assert.All(preview.Rows, row =>
+            Assert.Equal("Este lançamento já foi importado.", row.Errors[0]));
+    }
+
+    [Fact]
     public async Task PreviewCardStatementAsync_WhenKeywordMatches_UsesMatchedCategory()
     {
         var fixture = TestFixture.Create();
@@ -786,10 +812,18 @@ public class ImportServiceExcelTests
                 Transactions.FirstOrDefault(transaction => transaction.UserId == userId && transaction.Id == id));
         }
 
-        public Task<bool> ExistsByImportHashAsync(Guid userId, string importHash, CancellationToken cancellationToken)
+        public Task<IReadOnlySet<string>> GetExistingImportHashesAsync(
+            Guid userId,
+            IReadOnlyCollection<string> importHashes,
+            CancellationToken cancellationToken)
         {
-            return Task.FromResult(Transactions.Any(transaction =>
-                transaction.UserId == userId && transaction.ImportHash == importHash));
+            var found = Transactions
+                .Where(transaction => transaction.UserId == userId && transaction.ImportHash is not null)
+                .Select(transaction => transaction.ImportHash!)
+                .Where(importHashes.Contains)
+                .ToHashSet(StringComparer.Ordinal);
+
+            return Task.FromResult<IReadOnlySet<string>>(found);
         }
 
         public void Remove(Transaction transaction)

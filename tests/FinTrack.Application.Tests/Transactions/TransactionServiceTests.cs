@@ -121,10 +121,18 @@ public class TransactionServiceTests
                 Transactions.FirstOrDefault(transaction => transaction.UserId == userId && transaction.Id == id));
         }
 
-        public Task<bool> ExistsByImportHashAsync(Guid userId, string importHash, CancellationToken cancellationToken)
+        public Task<IReadOnlySet<string>> GetExistingImportHashesAsync(
+            Guid userId,
+            IReadOnlyCollection<string> importHashes,
+            CancellationToken cancellationToken)
         {
-            return Task.FromResult(Transactions.Any(transaction =>
-                transaction.UserId == userId && transaction.ImportHash == importHash));
+            var found = Transactions
+                .Where(transaction => transaction.UserId == userId && transaction.ImportHash is not null)
+                .Select(transaction => transaction.ImportHash!)
+                .Where(importHashes.Contains)
+                .ToHashSet(StringComparer.Ordinal);
+
+            return Task.FromResult<IReadOnlySet<string>>(found);
         }
 
         public void Remove(Transaction transaction)

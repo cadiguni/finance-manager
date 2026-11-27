@@ -28,6 +28,14 @@ public sealed class TransactionConfiguration : IEntityTypeConfiguration<Transact
         builder.HasIndex(transaction => new { transaction.UserId, transaction.ImportHash })
             .IsUnique();
 
+        // Dashboard, listing and forecast all filter by user plus a date range; the account and
+        // category indexes also serve the "has transactions?" checks that guard their deletion.
+        builder.HasIndex(transaction => new { transaction.UserId, transaction.Date });
+
+        builder.HasIndex(transaction => new { transaction.UserId, transaction.AccountId });
+
+        builder.HasIndex(transaction => new { transaction.UserId, transaction.CategoryId });
+
         builder.HasOne(transaction => transaction.User)
             .WithMany()
             .HasForeignKey(transaction => transaction.UserId)

@@ -71,6 +71,10 @@ implementation in Infrastructure → service + DTOs → controller → register 
   `AccountsController.Delete`, `CategoriesController`). Changing a message like
   `"Account has transactions and cannot be deleted."` silently turns a 409 into a 400 — update both sides
   and the tests that assert on the literal.
+- **Unhandled exceptions never reach the client raw.** `Api/Middleware/GlobalExceptionHandler.cs` logs
+  them with the trace id and writes a ProblemDetails 500 whose `detail` and `message` carry a generic
+  Portuguese sentence. Keep using `Result` for anything the user can fix — the handler is the net for
+  what nobody predicted, not an error channel. `GET /health` checks the DbContext connection.
 - **Fixed demo user.** There is no auth yet; each controller declares its own
   `DemoUserId = 11111111-1111-1111-1111-111111111111`, matching `Infrastructure/Persistence/DemoSeedIds.cs`.
   Every repository query filters by `userId`, so keep threading it through — the model is already

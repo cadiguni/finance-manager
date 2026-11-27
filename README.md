@@ -359,6 +359,16 @@ Example card statement preview request:
 
 Binary `.pdf` extraction depends on the PDF text layer. Scanned/image-only statements may need OCR or manual text correction before import.
 
+## Operational Endpoints
+
+- `GET /health` — liveness plus a `FinTrackDbContext` connectivity check. Returns `Healthy` with 200,
+  or `Unhealthy` with 503 when the database cannot be reached. The `api` container's Docker
+  healthcheck polls it, and `web` only starts once it passes.
+
 ## Notes
 
 The API currently uses a fixed demo user id. Authentication with JWT is planned for a future phase.
+
+Unhandled exceptions are turned into an RFC 9457 ProblemDetails response by `GlobalExceptionHandler`
+(500, Portuguese `detail`, no stack trace) and logged with the request's trace identifier. Validation
+failures still come back as `{ "message": "..." }` from the controllers.

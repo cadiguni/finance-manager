@@ -23,6 +23,11 @@ public sealed class ForecastController : ControllerBase
         [FromQuery] int months = 6,
         CancellationToken cancellationToken = default)
     {
+        if (year is < 2000 or > 2100)
+        {
+            return BadRequest(new { message = "Year must be between 2000 and 2100." });
+        }
+
         if (month is < 1 or > 12)
         {
             return BadRequest(new { message = "Month must be between 1 and 12." });

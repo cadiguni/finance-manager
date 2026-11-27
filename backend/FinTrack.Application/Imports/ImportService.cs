@@ -19,6 +19,7 @@ namespace FinTrack.Application.Imports;
 public sealed class ImportService : IImportService
 {
     private const char ByteOrderMark = (char)0xFEFF;
+    private const string AlreadyImportedError = "Este lançamento já foi importado.";
 
     private static readonly string NonBreakingSpace = ((char)0x00A0).ToString();
 
@@ -412,13 +413,12 @@ public sealed class ImportService : IImportService
                     isPaid,
                     paymentDate);
 
-                if (!hashesInFile.Add(importHash) ||
-                    await _transactionRepository.ExistsByImportHashAsync(
-                        userId,
-                        importHash,
-                        cancellationToken))
+                // Rows repeated inside the same file are caught here; the database check is
+                // deferred to one batched query after the loop, because one existence query per
+                // row turns a 300-line statement into 300 round-trips.
+                if (!hashesInFile.Add(importHash))
                 {
-                    errors.Add("Este lançamento já foi importado.");
+                    errors.Add(AlreadyImportedError);
                 }
             }
 
@@ -438,7 +438,37 @@ public sealed class ImportService : IImportService
                 errors));
         }
 
-        return rows;
+        var alreadyImported = await GetAlreadyImportedHashesAsync(userId, rows, cancellationToken);
+        if (alreadyImported.Count == 0)
+        {
+            return rows;
+        }
+
+        // Rows that already failed are skipped: a row repeated inside the file carries the message
+        // from the loop above and must not receive it twice.
+        return rows
+            .Select(row => row.Errors.Count == 0 &&
+                           row.ImportHash is not null &&
+                           alreadyImported.Contains(row.ImportHash)
+                ? row with { Errors = row.Errors.Append(AlreadyImportedError).ToList() }
+                : row)
+            .ToList();
+    }
+
+    private async Task<IReadOnlySet<string>> GetAlreadyImportedHashesAsync(
+        Guid userId,
+        IReadOnlyList<CsvImportRowPreviewDto> rows,
+        CancellationToken cancellationToken)
+    {
+        var hashes = rows
+            .Where(row => row.ImportHash is not null && row.Errors.Count == 0)
+            .Select(row => row.ImportHash!)
+            .Distinct(StringComparer.Ordinal)
+            .ToList();
+
+        return hashes.Count == 0
+            ? new HashSet<string>(StringComparer.Ordinal)
+            : await _transactionRepository.GetExistingImportHashesAsync(userId, hashes, cancellationToken);
     }
 
     private async Task<Result<ImportBatchDto>> CommitRowsAsync(
